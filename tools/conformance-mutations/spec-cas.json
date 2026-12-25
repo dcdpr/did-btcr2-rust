@@ -109,12 +109,12 @@
  {
   "row": "data-structures.md:sidecar-maps-dids-to-update-hashes",
   "label": "cas-b",
-  "desc": "`src/resolver.rs` `announced_update`: the CAS arm ignores the announcement's entry for the DID, as if it named no update",
+  "desc": "`src/resolver.rs` `held_announcement`: the CAS arm ignores the announcement's entry for the DID, as if it named no update",
   "edits": [
    {
     "file": "src/resolver.rs",
-    "old": "Ok(update_hash.map_or(Announced::Nothing, Announced::Update))",
-    "new": "Ok(update_hash.map_or(Announced::Nothing, |_| Announced::Nothing))"
+    "old": "update_hash.map_or(Announced::Nothing, Announced::Update)",
+    "new": "update_hash.map_or(Announced::Nothing, |_| Announced::Nothing)"
    }
   ],
   "tests": [
@@ -127,18 +127,34 @@
  {
   "row": "beacons.md:resolvers-support-beacon-types",
   "label": "cas-a",
-  "desc": "`src/resolver.rs` `announced_update`: a CAS signal's bytes are used as the update hash, as the Singleton arm does (no CAS Announcement is read)",
+  "desc": "`src/resolver.rs` `held_announcement`: a CAS signal's bytes are used as the update hash, as the Singleton arm does (no CAS Announcement is read)",
   "edits": [
    {
     "file": "src/resolver.rs",
-    "old": "BeaconType::Singleton => Ok(Announced::Update(signal.signal_bytes)),",
-    "new": "BeaconType::Singleton | BeaconType::Cas => Ok(Announced::Update(signal.signal_bytes)),"
+    "old": "BeaconType::Singleton => Some(Ok(Announced::Update(signal.signal_bytes))),",
+    "new": "BeaconType::Singleton | BeaconType::Cas => Some(Ok(Announced::Update(signal.signal_bytes))),"
    }
   ],
   "tests": [
    "resolver::tests::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content",
    "resolver::tests::a_cas_announcement_with_no_entry_for_the_did_announces_no_update",
    "resolver::tests::op_vectors_resolve_matches_output"
+  ]
+ },
+ {
+  "row": "note:content-round",
+  "label": "cas-e",
+  "desc": "`first_content_round` goes on past a signal whose held update is refused at the match, though the walk raises its error there and processes nothing behind it (did-btcr2/src/operations/resolve.md:152-167): `continue` instead of stopping",
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "Some(Ok(_)) => continue,\n                    Some(Err(_)) => break,",
+    "new": "Some(Ok(_)) => continue,\n                    Some(Err(_)) => continue,"
+   }
+  ],
+  "tests": [
+   "resolver::tests::the_first_content_round_stops_at_a_signal_whose_held_update_is_refused",
+   "resolver::tests::a_refused_held_update_fetches_no_content_for_the_signals_behind_it"
   ]
  }
 ]

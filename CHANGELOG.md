@@ -13,6 +13,18 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Added
 
+- `did-btcr2`: `limits::shown` and `limits::shown_pointer`, the cut an error or
+  a log line applies to text it quotes: at most a given number of characters,
+  with a `…` where text was dropped, the first keeping the front and the second
+  the end.
+- `did-btcr2`: `VersionId`, `VersionTime` and `MinConf` (module `options`),
+  one type per resolution option, each holding only the values the
+  specification allows (data-structures.md:344-346, did-btcr2#430).
+  `versionId` and the text form of `minConf` are ASCII digits that do not
+  start with `0`, at most 2^53 - 1; `minConf` is also a JSON number with an
+  integer value, `6.0` included (`MinConf::from_json_value`); `versionTime`
+  is `YYYY-MM-DDThh:mm:ssZ` naming a time that exists. Their errors convert
+  to `INVALID_OPTIONS` and never repeat the value.
 - `did-btcr2`: `ErrorCode::MissingGenesisDocument` (`MISSING_GENESIS_DOCUMENT`,
   `https://btcr2.dev/ns#MISSING_GENESIS_DOCUMENT`, title "Missing Genesis
   Document"): the Genesis Document of an `x1` DID is in neither the sidecar
@@ -406,6 +418,138 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Changed
 
+- `did-btcr2-resolver-http`: a log line keeps at most the first 1024 characters
+  of the request-target, the method and the `Accept` header, and the error chain
+  behind a 500 or a 503 at most its first 4096; a longer text ends in the escaped
+  mark `\u{2026}`. The `did` field is still read from the whole target. The
+  lines about a handler panic and a failed body read follow the same rule.
+- `did-btcr2`, `did-btcr2-resolver-http`: an error quotes at most 128
+  characters of a document's, an update's or a sidecar's text: the path of a
+  failing JSON Patch operation, a verification method's `type` and
+  `controller`, a document's `controller`, a DID's method name, and a `null` or
+  repeated member name. A problem details `detail` shows at most 512 characters
+  of each cause, whose text can quote the input too; the error's `source()` is
+  unchanged. The detail no longer grows with the input, and shorter text reads
+  as before.
+- **Breaking:** `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: a
+  sidecar member that is `null` is refused as `INVALID_OPTIONS`, whether or not
+  the specification defines the member (data-structures.md:347,
+  did-btcr2#430), through `from_json_str`, `from_json_slice`,
+  `from_json_value` and serde alike; the HTTP binding answers 400. A `null`
+  deeper than a member of the sidecar is not covered. This supersedes
+  "`"casUpdates": null` still reads as absent" and "`"smtProofs": null` still
+  reads as absent" in the entries below.
+- `did-btcr2-resolver-http`: a POST body whose `sidecar` has a member the
+  specification does not define is accepted, as the core accepts it (it was
+  400 `INVALID_OPTIONS`): resolution checks the sidecar's contents only where
+  it uses them (data-structures.md:347, did-btcr2#430). A mistyped `update` is
+  therefore ignored, and the resolution usually ends in `MISSING_UPDATE_DATA`.
+  An unknown resolution option is still refused by name.
+- **Breaking:** `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`:
+  sidecar text whose `updates` entry nests past the document depth bound is
+  `INVALID_OPTIONS` (was `INVALID_DID_UPDATE`), like nesting too deep anywhere
+  else in a sidecar; the HTTP binding answers 400 (was 500) and the CLI prints
+  `Code: INVALID_OPTIONS`. The detail still names the entry and the cause is
+  still `LimitBreach::Depth`. This supersedes the `INVALID_DID_UPDATE` that
+  entries below give such a sidecar. An update or CAS Announcement fetched by
+  its hash that nests too deep stays `INVALID_DID_UPDATE`.
+- **Breaking:** `did-btcr2`: an update fetched by its hash whose `sourceHash`,
+  `targetHash`, `proof` or `patch` is malformed is `INVALID_DID_UPDATE` only
+  when it is applied (resolve.md:230-242). Announced by a beacon the document
+  no longer declares, or for a version past a deactivation, it has no effect;
+  it failed the resolution before. A `targetVersionId` that does not read is
+  still refused when the signal is matched. Each of these refusals, and the one
+  of an update that is not a JSON object, now starts with `update_hash=<hex>: `.
+- **Breaking:** `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: a
+  sidecar `updates` entry whose `sourceHash`, `targetHash`, `proof` or `patch`
+  is malformed no longer refuses the sidecar (it was `INVALID_OPTIONS`). It is
+  `INVALID_DID_UPDATE` when the update is applied, 500 at the HTTP binding, with
+  a detail starting `update_hash=<hex>: ` in place of the entry's index, and
+  has no effect when it never is (resolve.md:64, :230-242, did-btcr2#430). A
+  patch over the operation limit is one of these faults.
+  `SidecarData::highest_announced_update` counts such an update, so the CLI
+  still refuses a second announcement for its version, and the sidecar is
+  written back with it unchanged.
+- **Breaking:** `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: no
+  entry of a sidecar's `updates` refuses the sidecar any more. One that is not
+  a JSON object, has a `targetVersionId` that does not read, or holds an
+  integer no double holds was `INVALID_OPTIONS`; it is now `INVALID_DID_UPDATE`
+  when a signal announces it (did-btcr2#430; resolve.md:165 names the entry
+  that is not an object), with a detail starting `update_hash=<hex>: `, 500 at
+  the HTTP binding, and has no effect otherwise (resolve.md:64). A usable
+  update that shares its JSON Document Hash with such an entry
+  (`targetVersionId` `2` and `2.0`) is found whatever their order.
+  `SidecarData::highest_announced_update` counts such an entry when its
+  `targetVersionId` is a positive integer, one written `2.0` or `2e0`
+  included: it has the hash of the update announced as `2`, so the CLI refuses
+  a second announcement for that version. This supersedes the entries below
+  that say an `updates` entry that is not an object fails the sidecar, that an
+  integer no double holds in an update makes the sidecar fail to parse, and
+  that a refusal names a malformed `updates` entry.
+- **Breaking:** `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: a CAS
+  Announcement, from the sidecar or fetched, is judged by the resolved DID's
+  own entry, when a CAS Beacon Signal announces it (resolve.md:174,
+  did-btcr2#430). An entry for that DID that is not a string, not base64url
+  without padding or not 32 bytes is `INVALID_DID_UPDATE`, with a detail
+  starting `map_update_hash=<hex>: `, 500 at the HTTP binding; in a sidecar it
+  was `INVALID_OPTIONS`, announced or not. Another DID's malformed entry has no
+  effect; it failed the resolution before. The first content round stops at a
+  signal whose sidecar announcement fails this way.
+- **Breaking:** `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: no
+  entry of a sidecar's `casUpdates` refuses the sidecar any more. One that is
+  not a JSON object was `INVALID_OPTIONS`; it is now `INVALID_DID_UPDATE` when
+  a signal announces it (resolve.md:174, did-btcr2#430), 500 at the HTTP
+  binding, has no effect otherwise (resolve.md:64), and is written back
+  unchanged. This supersedes the entries below that say an entry that is not a
+  CAS Announcement refuses the whole sidecar and that a refusal names a
+  malformed `casUpdates` entry.
+- **Breaking:** `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: no
+  entry of a sidecar's `smtProofs` refuses the sidecar any more; a malformed
+  one was `INVALID_OPTIONS`, used or not. An entry whose `id` does not decode
+  for any reason, or that is not an object, is ignored, because proofs are
+  found by their decoded `id` (resolve.md:80, did-btcr2#430); before, only one
+  with non-zero pad bits in its `id` was. A proof with a malformed `nonce`,
+  `updateId`, `collapsed` or `hashes` counts as a proof that does not verify:
+  `INVALID_SIGNAL_DATA` when a signal carries its root and no other proof under
+  it verifies (resolve.md:181), 400 at the HTTP binding as before, and no effect
+  otherwise (resolve.md:64). Every entry is written back unchanged. The
+  `MISSING_UPDATE_DATA` detail for a root with no proof counts the ignored
+  proofs as those whose `id` does not decode. This supersedes the entries below
+  that say a malformed proof refuses the whole sidecar and that a refusal names
+  a malformed `smtProofs` entry.
+- `chain-capture`: a sidecar SMT Proof that does not parse is skipped when the
+  tool works out what a set's SMT entry announces, so a set the resolver
+  resolves is not refused for it. A `null` `updates`, `casUpdates` or
+  `smtProofs` makes the set unusable, as it makes the resolver refuse the
+  sidecar; it read as absent before.
+- **Breaking:** `did-btcr2`: `CasAnnouncement::update_hash` returns
+  `Result<Option<Sha256Hash>, CasAnnouncementError>` (was
+  `Option<Sha256Hash>`): `Ok(None)` is no entry for the DID, and an entry that
+  is not an update hash is an error. `CasAnnouncement::from_json_value` reads
+  no entry, so it refuses only a value that is not a JSON object or has no JSON
+  Document Hash (`1e400`, a value only under serde_json's
+  `arbitrary_precision`); the second is the new
+  `CasAnnouncementError::NotIJson`, whose source is the new `NoCanonicalForm`.
+- **Breaking:** `did-btcr2`: `ResolutionOptions::version_id`, `version_time`
+  and `min_conf` take `VersionId`, `VersionTime` and `MinConf`, so an option
+  the specification does not allow cannot be set (were `NonZeroU64`,
+  `chrono::DateTime<Utc>` and `NonZeroU32`), and
+  `ResolutionOptions::DEFAULT_MIN_CONF` is a `MinConf`. A `minConf` above
+  2^32 - 1 is accepted and compared with the true confirmation count
+  (data-structures.md:346, did-btcr2#430); `did-btcr2-resolver-http` refused
+  one, and now refuses a `versionId` above 2^53 - 1.
+- **Breaking:** `did-btcr2-resolver-http`: `versionId`, `versionTime` and
+  `minConf` follow the specification's lexical rules
+  (data-structures.md:344-346, did-btcr2#430) in the query and in a POST body.
+  Refused as 400 `INVALID_OPTIONS`, accepted before: a `versionTime` with an
+  offset or a fraction (its one form is `YYYY-MM-DDThh:mm:ssZ`), a `versionId`
+  or `minConf` with leading zeros, and a `versionId` that is a JSON number
+  (send `"2"`, not `2`). `minConf` as a JSON number may be written `6.0`. The
+  detail states the rule and no longer quotes the value, also for `noCache`.
+- `did-btcr2-cli`: `--min-conf` follows the `minConf` string rule
+  (data-structures.md:346, did-btcr2#430): `06` and `+2`, accepted before, are
+  refused, and a value from 2^32 to 2^53 - 1 is accepted. A refusal prints
+  `--min-conf <n> is refused` with the rule as its cause.
 - `did-btcr2`: every error code carries the type URL of the specification
   that defines it. The did:btcr2 errors use the specification's type URLs,
   `https://btcr2.dev/ns#<CODE>` (was `https://btcr2.dev/context/v1#<CODE>`),
@@ -1096,6 +1240,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Removed
 
+- `did-btcr2-resolver-http`: `OptionsError::InvalidUpdate`: its one use, a
+  sidecar update nested past the document depth bound, is
+  `OptionsError::Invalid`.
 - `did-btcr2`: `ErrorCode::InvalidUpdateProof` (`INVALID_UPDATE_PROOF`, a code
   of an earlier version of the did:btcr2 specification) and
   `Btcr2Error::invalid_update_proof`. A cryptosuite verification failure is
@@ -1139,6 +1286,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Fixed
 
+- `did-btcr2`: a resolve asks for no content behind a signal whose sidecar data
+  already fails it, whatever the beacon type. A Singleton, CAS or SMT signal
+  that names a sidecar update refused when it is announced now ends the first
+  content round, as an SMT signal without a verifying proof did, so a content
+  source that is down does not hide its `INVALID_DID_UPDATE`.
 - `did-btcr2`: a conflicting duplicate of the deactivating update is
   `LATE_PUBLISHING` (resolve.md:190, did-btcr2#422). Once the document is
   deactivated the resolver drops the updates for later versions and keeps

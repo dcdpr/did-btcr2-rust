@@ -37,7 +37,7 @@ reports; the binding's media-type headers are tested there
 (`did_representation_accept_returns_only_the_document` for the bare document,
 `content_type_header_contains_did_resolution_metadata_content_type` for the full result).
 
-**Totals:** 98 requirements — 70 Covered, 3 Partial, 7 DeferredProducerSide, 14 NotApplicable, 4 Gap.
+**Totals:** 98 requirements — 74 Covered, 2 Partial, 7 DeferredProducerSide, 14 NotApplicable, 1 Gap.
 
 ## Spec pin and known gaps
 
@@ -106,9 +106,10 @@ them:
 - did-btcr2#429: an update or a CAS Announcement that is not a JSON object is
   `INVALID_DID_UPDATE` (resolve.md:165, :174, errors.md:21). The crate raises
   `INVALID_DID_UPDATE` for a CAS-fetched update or CAS Announcement that is not a JSON object
-  and for every other fault of fetched CAS Announcement content. A sidecar `updates` or
-  `casUpdates` entry that is not a JSON object still fails the whole sidecar as
-  `INVALID_OPTIONS`, because the crate checks the sidecar's contents before resolution starts.
+  and for every other fault of fetched CAS Announcement content, except a malformed entry for
+  a DID other than the resolved one, which has no effect (resolve.md:174). It raises the same
+  code for a sidecar `updates` or `casUpdates` entry that is not a JSON object when a signal
+  announces it; one that no signal announces has no effect (resolve.md:64).
 - did-btcr2#396: a DID document's conformance does not include checking a verification
   method against its `type`, and only the signing method's material is checked
   (data-structures.md:55, no RFC 2119 keyword, so no row). The crate checks only the signing
@@ -122,8 +123,27 @@ them:
   `LATE_PUBLISHING`. The crate drops the remaining updates past the deactivated version and
   reports a conflicting duplicate of the deactivating update as `LATE_PUBLISHING`.
 - did-btcr2#430: the forms of the resolution options (data-structures.md:344-347, rows
-  below), and sidecar contents checked where resolution uses them. The crate checks the
-  sidecar's contents before resolution starts.
+  below), and sidecar contents checked where resolution uses them. The crate judges an
+  update, from the sidecar or fetched, when a signal announces it (a JSON object, a
+  `targetVersionId` that reads, I-JSON numbers), and its `sourceHash`, `targetHash`, proof
+  and patch when it applies it. It judges a CAS Announcement, from the sidecar or fetched,
+  when a signal announces it, by the resolved DID's entry alone. It ignores an `smtProofs`
+  entry whose `id` does not decode, since proofs are found by their decoded `id`
+  (resolve.md:80), and takes one with another fault as a proof that does not verify, so
+  `INVALID_SIGNAL_DATA` only when a signal carries its root and no other proof under it
+  verifies (resolve.md:181). One exception remains. Sidecar text that repeats a member name,
+  that nests past the depth bound (Implementation limits, below), or that the JSON parser
+  refuses is refused whole as `INVALID_OPTIONS`, before any entry is judged, even when the
+  fault sits in an entry no signal names, although unused sidecar data has no effect on the
+  result (resolve.md:64). The exception is deliberate. A parsed value keeps only the last of
+  two equal member names, so such an entry has no reliable JSON Document Hash (RFC 8785 §3.1
+  requires I-JSON), and the JSON parser stops at 127 levels of nesting. Two of the texts the
+  parser refuses follow the grammar of RFC 8259: a number with no finite double, such as
+  `1e400`, and an escape for a lone surrogate. Neither is I-JSON, so no update or CAS
+  Announcement that holds one has a hash a signal could carry. The number is refused only
+  while no crate in the build turns on serde_json's `arbitrary_precision` feature: with it
+  the sidecar is read, and no signal can name such an entry. An update or a CAS Announcement
+  fetched by its hash is `INVALID_DID_UPDATE` for the same faults.
 
 ## Requirement Matrix
 
@@ -180,14 +200,14 @@ them:
 | `data-structures.md:proof-purpose-capability-invocation` | MUST | Covered | `document::tests::construct_signed_update_round_trips`, `document::tests::apply_update_rejects_non_capability_invocation_proof_purpose`, `document::tests::apply_update_rejects_foreign_root_capability`, `document::tests::apply_update_bad_proof_surfaces_invalid_did_update` | rejects `ErrorCode::InvalidDidUpdate`, asserted by `document::tests::apply_update_rejects_non_capability_invocation_proof_purpose`, `document::tests::apply_update_rejects_foreign_root_capability`, `document::tests::apply_update_bad_proof_surfaces_invalid_did_update` |
 | `data-structures.md:proof-value-detached-schnorr` | MUST | Covered | `document::tests::proof_value_is_base58btc_64_bytes`, `cryptosuite::tests::verify_proof_round_trips_locally_signed`, `cryptosuite::tests::test_bip340_sign_verify_round_trip` | — |
 | `data-structures.md:smt-proofs-one-per-smt-signal` | MUST | Covered | `resolver::tests::an_smt_root_with_no_proof_is_missing_update_data`, `resolver::tests::a_proof_whose_id_is_not_32_bytes_never_matches_a_root`, `resolver::tests::an_smt_signal_with_no_proof_in_the_sidecar_is_missing_update_data_without_a_content_round`, `resolver::tests::op_vectors_resolve_matches_output` | rejects `ErrorCode::MissingUpdateData`, asserted by `resolver::tests::an_smt_root_with_no_proof_is_missing_update_data`, `resolver::tests::an_smt_signal_with_no_proof_in_the_sidecar_is_missing_update_data_without_a_content_round` |
-| `data-structures.md:smt-proof-hashes-base64url` | MUST | Covered | `smt::tests::every_smt_proof_parse_fault_is_its_own_variant`, `document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options`, `resolver::tests::op_vectors_resolve_matches_output` | rejects `NotBase64url`, asserted by `smt::tests::every_smt_proof_parse_fault_is_its_own_variant`; rejects `HashNotBase64url`, asserted by `smt::tests::every_smt_proof_parse_fault_is_its_own_variant`; rejects `ErrorCode::InvalidOptions`, asserted by `document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options` |
-| `data-structures.md:smt-proof-nonce-base64url` | MUST | Covered | `smt::tests::every_smt_proof_parse_fault_is_its_own_variant`, `document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options`, `resolver::tests::op_vectors_resolve_matches_output` | rejects `NotBase64url`, asserted by `smt::tests::every_smt_proof_parse_fault_is_its_own_variant`; rejects `ErrorCode::InvalidOptions`, asserted by `document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options` |
-| `data-structures.md:smt-proof-collapsed-bitmap` | MUST | Covered | `smt::tests::a_collapsed_that_is_not_32_bytes_fails_verification`, `smt::tests::hashes_entries_and_collapsed_bits_not_numbering_256_fail_verification`, `smt::tests::an_uncollapsed_cached_zero_fails_verification`, `smt::tests::bit_at_counts_from_the_most_significant_bit_of_the_first_byte`, `smt::tests::every_smt_proof_parse_fault_is_its_own_variant`, `document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options`, `resolver::tests::op_vectors_resolve_matches_output` | rejects `CollapsedLength`, asserted by `smt::tests::a_collapsed_that_is_not_32_bytes_fails_verification`; rejects `Count`, asserted by `smt::tests::hashes_entries_and_collapsed_bits_not_numbering_256_fail_verification`; rejects `UncollapsedCachedZero`, asserted by `smt::tests::an_uncollapsed_cached_zero_fails_verification`; rejects `NotBase64url`, asserted by `smt::tests::every_smt_proof_parse_fault_is_its_own_variant`; rejects `ErrorCode::InvalidOptions`, asserted by `document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options` |
-| `data-structures.md:smt-proof-hashes-sibling-nodes` | MUST | Covered | `smt::tests::every_smt_proof_parse_fault_is_its_own_variant`, `document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options`, `smt::tests::an_uncollapsed_cached_zero_fails_verification`, `resolver::tests::op_vectors_resolve_matches_output` | rejects `HashNotBase64url`, asserted by `smt::tests::every_smt_proof_parse_fault_is_its_own_variant`; rejects `UncollapsedCachedZero`, asserted by `smt::tests::an_uncollapsed_cached_zero_fails_verification`; rejects `ErrorCode::InvalidOptions`, asserted by `document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options` |
-| `data-structures.md:version-id-lexical-form` | MUST | Gap | the HTTP binding takes `versionId` as a string of ASCII digits but accepts a leading zero (`007`) and a value above 2^53 - 1 (up to 2^64 - 1), and in a POST body a JSON number too; the core's `version_id: Option<NonZeroU64>` carries a value above 2^53 - 1 | — |
-| `data-structures.md:version-time-lexical-form` | MUST | Gap | the HTTP binding accepts any RFC 3339 timestamp and normalizes it to UTC, so a UTC offset other than `Z` and fractional seconds are accepted | — |
-| `data-structures.md:min-conf-lexical-form` | MUST | Gap | the HTTP binding accepts a string with a leading zero (`06`), and refuses a JSON number written with a fraction (`6.0`) and a value above 2^32 - 1, which the specification allows; the core's `min_conf: Option<NonZeroU32>` cannot carry a value above 2^32 - 1 | — |
-| `data-structures.md:sidecar-object-shape` | MUST | Partial | `document::tests::sidecar_data_is_an_object_not_an_array`, `document::tests::sidecar_update_refusal_keeps_its_reason`, `document::tests::every_cas_updates_fault_refuses_the_sidecar_as_invalid_options`, `document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options`; missing: the refusal of a `null` member: a `null` `casUpdates` or `smtProofs` is read as absent (`cas_updates_null_or_absent_is_none`, `smt_proofs_null_or_absent_is_none`) | rejects `ErrorCode::InvalidOptions`, asserted by `document::tests::sidecar_update_refusal_keeps_its_reason`, `document::tests::every_cas_updates_fault_refuses_the_sidecar_as_invalid_options`, `document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options` |
+| `data-structures.md:smt-proof-hashes-base64url` | MUST | Covered | `smt::tests::every_smt_proof_parse_fault_is_its_own_variant`, `resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled`, `resolver::tests::op_vectors_resolve_matches_output` | rejects `NotBase64url`, asserted by `smt::tests::every_smt_proof_parse_fault_is_its_own_variant`; rejects `HashNotBase64url`, asserted by `smt::tests::every_smt_proof_parse_fault_is_its_own_variant`; rejects `ErrorCode::InvalidSignalData`, asserted by `resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled` |
+| `data-structures.md:smt-proof-nonce-base64url` | MUST | Covered | `smt::tests::every_smt_proof_parse_fault_is_its_own_variant`, `resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled`, `resolver::tests::op_vectors_resolve_matches_output` | rejects `NotBase64url`, asserted by `smt::tests::every_smt_proof_parse_fault_is_its_own_variant`; rejects `ErrorCode::InvalidSignalData`, asserted by `resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled` |
+| `data-structures.md:smt-proof-collapsed-bitmap` | MUST | Covered | `smt::tests::a_collapsed_that_is_not_32_bytes_fails_verification`, `smt::tests::hashes_entries_and_collapsed_bits_not_numbering_256_fail_verification`, `smt::tests::an_uncollapsed_cached_zero_fails_verification`, `smt::tests::bit_at_counts_from_the_most_significant_bit_of_the_first_byte`, `smt::tests::every_smt_proof_parse_fault_is_its_own_variant`, `resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled`, `resolver::tests::op_vectors_resolve_matches_output` | rejects `CollapsedLength`, asserted by `smt::tests::a_collapsed_that_is_not_32_bytes_fails_verification`; rejects `Count`, asserted by `smt::tests::hashes_entries_and_collapsed_bits_not_numbering_256_fail_verification`; rejects `UncollapsedCachedZero`, asserted by `smt::tests::an_uncollapsed_cached_zero_fails_verification`; rejects `NotBase64url`, asserted by `smt::tests::every_smt_proof_parse_fault_is_its_own_variant`; rejects `ErrorCode::InvalidSignalData`, asserted by `resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled` |
+| `data-structures.md:smt-proof-hashes-sibling-nodes` | MUST | Covered | `smt::tests::every_smt_proof_parse_fault_is_its_own_variant`, `resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled`, `smt::tests::an_uncollapsed_cached_zero_fails_verification`, `resolver::tests::op_vectors_resolve_matches_output` | rejects `HashNotBase64url`, asserted by `smt::tests::every_smt_proof_parse_fault_is_its_own_variant`; rejects `UncollapsedCachedZero`, asserted by `smt::tests::an_uncollapsed_cached_zero_fails_verification`; rejects `ErrorCode::InvalidSignalData`, asserted by `resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled` |
+| `data-structures.md:version-id-lexical-form` | MUST | Covered | `options::tests::version_id_follows_its_lexical_rule` | rejects `ErrorCode::InvalidOptions`, asserted by `options::tests::version_id_follows_its_lexical_rule` |
+| `data-structures.md:version-time-lexical-form` | MUST | Covered | `options::tests::version_time_has_one_form` | rejects `ErrorCode::InvalidOptions`, asserted by `options::tests::version_time_has_one_form` |
+| `data-structures.md:min-conf-lexical-form` | MUST | Covered | `options::tests::min_conf_follows_its_lexical_rule`, `options::tests::min_conf_json_number_needs_an_integer_value` | rejects `ErrorCode::InvalidOptions`, asserted by `options::tests::min_conf_follows_its_lexical_rule`, `options::tests::min_conf_json_number_needs_an_integer_value` |
+| `data-structures.md:sidecar-object-shape` | MUST | Covered | `document::tests::sidecar_data_is_an_object_not_an_array`, `document::tests::a_null_sidecar_member_is_invalid_options`, `document::tests::a_sidecar_array_member_must_be_an_array` | rejects `ErrorCode::InvalidOptions`, asserted by `document::tests::a_null_sidecar_member_is_invalid_options`, `document::tests::a_sidecar_array_member_must_be_an_array` |
 | `data-structures.md:resolver-media-types` | MUST | Covered | `resolver::tests::content_type_is_application_did_whatever_accept_holds` | — |
 | `data-structures.md:sidecar-maps-dids-to-update-hashes` | MUST | Covered | `resolver::tests::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content`, `resolver::tests::an_announcement_and_its_update_only_in_content_take_two_content_rounds`, `resolver::tests::an_announcement_entry_is_compared_with_the_update_json_document_hash`, `resolver::tests::op_vectors_resolve_matches_output` | rejects `ErrorCode::InvalidDidUpdate`, asserted by `resolver::tests::an_announcement_entry_is_compared_with_the_update_json_document_hash` |
 | `data-structures.md:root-capability-map-only-properties` | MUST | NotApplicable | the crate builds no Root Capability object: deriving one is a MAY (resolve.md:260); `proof.capability` is compared by string equality with the derived URN (cited on `data-structures.md:root-capability-id-urn` and `data-structures.md:proof-purpose-capability-invocation`) | — |
@@ -204,7 +224,7 @@ them:
 | `resolve.md:input-through-decode-and-sidecar` | MUST | Covered | `error::tests::suite_inputs_split_into_invalid_did_and_method_not_supported`, `error::tests::the_did_syntax_and_method_are_checked_before_decoding`, `identifier::tests::test_invalid_prefix`, `identifier::tests::did_syntax_rows_follow_the_did_core_abnf`, `identifier::tests::unsupported_method_is_reported_by_name`, `resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash`, `resolver::tests::pending_announcement_resolves_to_the_confirmed_version`, `document::tests::resolve_external_rejects_a_genesis_document_the_did_did_not_commit_to` | rejects `ErrorCode::InvalidDid`, asserted by `error::tests::suite_inputs_split_into_invalid_did_and_method_not_supported`, `error::tests::the_did_syntax_and_method_are_checked_before_decoding`; rejects `ErrorCode::MethodNotSupported`, asserted by `error::tests::suite_inputs_split_into_invalid_did_and_method_not_supported`, `error::tests::the_did_syntax_and_method_are_checked_before_decoding`, `identifier::tests::unsupported_method_is_reported_by_name` |
 | `resolve.md:parse-did-with-decoding-algorithm` | MUST | Covered | `identifier::pinned_mutinynet_vector_tests::decode_matches_spec_version_network_genesis`, `identifier::pinned_key_based_spec_example_tests::key_based_spec_example_decodes_to_the_generator_point` | — |
 | `resolve.md:invalid-did-on-decode-error` | MUST | Covered | `error::tests::identifier_errors_bridge_to_the_resolution_vocabulary`, `error::tests::suite_inputs_split_into_invalid_did_and_method_not_supported`, `identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did` | rejects `ErrorCode::InvalidDid`, asserted by `error::tests::identifier_errors_bridge_to_the_resolution_vocabulary`, `error::tests::suite_inputs_split_into_invalid_did_and_method_not_supported`, `identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did` |
-| `resolve.md:ignore-smt-proof-with-non-zero-pad-bits` | MUST | Covered | `document::tests::a_proof_whose_id_has_non_zero_pad_bits_is_ignored_and_kept`, `smt::tests::a_pad_bit_id_is_reported_whatever_the_other_members_hold`, `resolver::tests::an_smt_root_whose_proofs_were_ignored_counts_them`, `resolver::tests::an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof`, `resolver::tests::op_vectors_resolve_matches_output` | — |
+| `resolve.md:ignore-smt-proof-with-non-zero-pad-bits` | MUST | Covered | `document::tests::a_proof_whose_id_has_non_zero_pad_bits_is_ignored_and_kept`, `smt::tests::a_pad_bit_id_is_reported_whatever_the_other_members_hold`, `resolver::tests::an_smt_proof_whose_id_does_not_decode_is_ignored`, `resolver::tests::an_smt_root_whose_proofs_were_ignored_counts_them`, `resolver::tests::an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof`, `resolver::tests::op_vectors_resolve_matches_output` | — |
 | `resolve.md:process-genesis-document-placeholder` | MUST | Covered | `document::tests::test_from_external_intermediate`, `document::tests::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one`, `document::tests::a_genesis_number_is_resolved_in_its_rfc_8785_spelling`, `document::tests::a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content`, `document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve`, `document::tests::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document`, `document::tests::an_escaped_placeholder_key_that_collides_with_the_did_is_refused`, `document::tests::sidecar_initial_validation_refuses_an_initial_document_whose_id_is_another_did` | rejects `ErrorCode::InvalidDidDocument`, asserted by `document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve`, `document::tests::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document`, `document::tests::an_escaped_placeholder_key_that_collides_with_the_did_is_refused`, `document::tests::sidecar_initial_validation_refuses_an_initial_document_whose_id_is_another_did` |
 | `resolve.md:render-initial-did-document-bitcoin-uri` | MUST | Covered | `document::tests::beacons_accessor`, `document::tests::the_spec_example_key_based_did_renders_the_spec_initial_document` | — |
 | `resolve.md:parse-rendered-template-conformant-doc` | MUST | Covered | `document::tests::deterministically_generate` | — |
@@ -230,18 +250,14 @@ them:
 
 ## Gap List
 
-4 Singleton-applicable MUST/SHALL row(s) are not implemented and are listed here so
+1 Singleton-applicable MUST/SHALL row(s) are not implemented and are listed here so
 this matrix does not overstate conformance:
 
-- `data-structures.md:version-id-lexical-form` (MUST) — Gap: the HTTP binding takes `versionId` as a string of ASCII digits but accepts a leading zero (`007`) and a value above 2^53 - 1 (up to 2^64 - 1), and in a POST body a JSON number too; the core's `version_id: Option<NonZeroU64>` carries a value above 2^53 - 1
-- `data-structures.md:version-time-lexical-form` (MUST) — Gap: the HTTP binding accepts any RFC 3339 timestamp and normalizes it to UTC, so a UTC offset other than `Z` and fractional seconds are accepted
-- `data-structures.md:min-conf-lexical-form` (MUST) — Gap: the HTTP binding accepts a string with a leading zero (`06`), and refuses a JSON number written with a fraction (`6.0`) and a value above 2^32 - 1, which the specification allows; the core's `min_conf: Option<NonZeroU32>` cannot carry a value above 2^32 - 1
 - `data-structures.md:invocation-target-is-the-did` (MUST) — Gap: did-btcr2#379 requires the Data Integrity Config of an update proof to carry `invocationTarget` equal to the DID: `construct_signed_update` does not write it and `apply_update` does not check it (resolve.md:258). Blocked on the re-recorded test suite, whose update vectors carry no `invocationTarget`
 
-3 row(s) are Partial: the crate implements the cited clauses of the MUST and not the one named here:
+2 row(s) are Partial: the crate implements the cited clauses of the MUST and not the one named here:
 
 - `data-structures.md:data-integrity-config-properties` (MUST) — Partial: missing `invocationTarget`, the DID: `construct_signed_update` writes the other seven members and not this one (did-btcr2#379; the Gap row `data-structures.md:invocation-target-is-the-did`)
-- `data-structures.md:sidecar-object-shape` (MUST) — Partial: missing the refusal of a `null` member: a `null` `casUpdates` or `smtProofs` is read as absent (`cas_updates_null_or_absent_is_none`, `smt_proofs_null_or_absent_is_none`)
 - `update.md:data-integrity-config-conformant` (MUST) — Partial: missing `invocationTarget`, the DID (did-btcr2#379; the Gap row `data-structures.md:invocation-target-is-the-did`)
 
 The justified non-gaps are:
@@ -277,7 +293,7 @@ implementation's choices and have been raised with the spec editors.
 | Limit | Value | Checked | Failure |
 |-------|-------|---------|---------|
 | Document size, in UTF-8 bytes of the RFC 8785 (JCS) serialization the document hash is computed over | `262144` | The genesis document, when resolving and when creating an x1 DID: an x1 genesis before placeholder substitution and again after it (creation refuses it, so no DID is minted that resolution rejects). After each JSON Patch operation, when resolving and when constructing an update. | `INVALID_DID_DOCUMENT` (genesis, at resolution and at creation), `INVALID_DID_UPDATE` (update, before `targetHash` is compared) |
-| Nesting depth, in containers with the root at 1 | `64` | As above, on the parsed document. First on the text, before it is parsed, so the code does not change past the JSON parser's own nesting limit: a genesis document or CAS Announcement fetched by its hash, at the bound itself; an update fetched by its hash, `3` more levels for its envelope; sidecar text, `5` more | `INVALID_DID_DOCUMENT` (genesis: fetched, or a sidecar one whose hash matches), `INVALID_DID_UPDATE` (update, in the sidecar or fetched, and a fetched CAS Announcement), `INVALID_OPTIONS` (sidecar text whose genesis document nests past its envelope, refused before its hash, and anywhere else in a sidecar), at any depth |
+| Nesting depth, in containers with the root at 1 | `64` | As above, on the parsed document. First on the text, before it is parsed, so the code does not change past the JSON parser's own nesting limit: a genesis document or CAS Announcement fetched by its hash, at the bound itself; an update fetched by its hash, `3` more levels for its envelope; sidecar text, `5` more | `INVALID_DID_DOCUMENT` (genesis: fetched, or a sidecar one whose hash matches), `INVALID_DID_UPDATE` (a fetched update or CAS Announcement), `INVALID_OPTIONS` (sidecar text, wherever it nests too deep, an `updates` entry included, before any hash is computed), at any depth |
 | JSON Patch operations per update | `1000` | Update parser and update construction | `INVALID_DID_UPDATE` |
 | Beacons per DID document | `32` | Before each Find Beacon Signals round, including the round that follows an update which is the requested `versionId` or deactivates the DID (that round precedes those stops, did-btcr2/src/operations/resolve.md:43-49), so such an update past the limit fails resolution. Also when creating an x1 DID and when constructing an update, which are refused before the DID is returned or the update is signed, so this implementation never produces a DID or update its resolver refuses | `RESOURCE_LIMIT_EXCEEDED` |
 | Upstream requests per resolution (`did-btcr2-client`) | `1000` by default, configurable (`Client::with_request_budget`, `--request-budget`) | Before each transport call: chain tip, history page, block | `RESOURCE_LIMIT_EXCEEDED` |
@@ -316,13 +332,13 @@ as an IEEE 754 double. RFC 8785 §3.1 requires its input to be I-JSON (RFC 7493)
 numbers are all expressible as doubles, and §5 requires an application that signs or
 verifies to check that before acting on received data. This crate refuses an integer that
 no double holds exactly, such as `9007199254740993` (2^53 + 1), at any depth: in a signed
-update (`INVALID_DID_UPDATE` from the update parser; inside sidecar data the sidecar does
-not parse, as for any malformed update), in a DID document (`INVALID_DID_DOCUMENT`; a
-sidecar genesis document is checked before its hash is compared, and refused as
-`INVALID_OPTIONS`, as a hash mismatch is, since its hash cannot vouch for it), and when
-constructing an update (refused before signing). Without the check `9007199254740993` and
-`9007199254740992` share a canonical form, a hash and a signature, yet resolve to
-different documents.
+update (`INVALID_DID_UPDATE` from the update parser; a sidecar `updates` entry gets it when
+a signal announces it, and has no effect otherwise), in a DID document
+(`INVALID_DID_DOCUMENT`; a sidecar genesis document is checked before its hash is
+compared, and refused as `INVALID_OPTIONS`, as a hash mismatch is, since its hash cannot
+vouch for it), and when constructing an update (refused before signing). Without the
+check `9007199254740993` and `9007199254740992` share a canonical form, a hash and a
+signature, yet resolve to different documents.
 
 A decimal or exponent literal is accepted and canonicalized as the double it rounds to, as
 in RFC 8785's own examples. Duplicate member names, the other I-JSON rule RFC 8785 §3.1

@@ -30,6 +30,12 @@
 //! within the bound. The did:btcr2 specification sets no depth limit on
 //! documents or updates; this bound is the crate's, and an implementation
 //! that bounds only the patched document would accept such an update.
+//!
+//! [`shown`] and [`shown_pointer`] cut text an error or a log line quotes. An
+//! error names the text it refuses so that whoever sent it can find it, and
+//! that text can be as long as the document, update or request it came in;
+//! without the cut the error would grow with the input. Each caller has its
+//! own limit.
 #![warn(clippy::unwrap_used)]
 
 use serde_json::{Number, Value};
@@ -63,6 +69,48 @@ pub const MAX_PATCH_OPERATIONS: usize = 1000;
 /// as sidecar updates carry none: the caller supplies sidecar data already
 /// parsed.
 pub const MAX_ANNOUNCEMENT_BYTES: usize = 4 * 1024 * 1024;
+
+/// The most characters of one piece of document or update text an error's
+/// detail quotes. An `x1` DID is about 75 characters, so a well-formed
+/// `did:btcr2` controller is never cut.
+pub(crate) const SHOWN_TEXT_CHARS: usize = 128;
+
+/// The most characters of one cause in a problem-details `detail`. A cause can
+/// be another crate's text (serde_json quotes the input it refuses), which is
+/// cut here because it cannot be cut where it is written.
+pub(crate) const SHOWN_CAUSE_CHARS: usize = 512;
+
+/// `text` as an error or a log line quotes it: at most `max_chars` characters,
+/// with `…` appended when it was cut. Characters are counted, not bytes, so none
+/// is split.
+///
+/// ```
+/// use did_btcr2::limits::shown;
+/// assert_eq!(shown("versionId", 9), "versionId");
+/// assert_eq!(shown("versionId", 7), "version…");
+/// ```
+pub fn shown(text: &str, max_chars: usize) -> String {
+    match text.char_indices().nth(max_chars) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_string(),
+    }
+}
+
+/// A JSON Pointer as an error quotes it: at most its last `max_chars`
+/// characters, with `…` in front when it was cut, so the last segment, the
+/// member the error is about, survives. [`shown`] keeps the front instead.
+///
+/// ```
+/// use did_btcr2::limits::shown_pointer;
+/// assert_eq!(shown_pointer("/service/0/id", 13), "/service/0/id");
+/// assert_eq!(shown_pointer("/service/0/id", 5), "…/0/id");
+/// ```
+pub fn shown_pointer(pointer: &str, max_chars: usize) -> String {
+    match pointer.char_indices().nth_back(max_chars) {
+        Some((at, last_cut)) => format!("…{}", &pointer[at + last_cut.len_utf8()..]),
+        None => pointer.to_string(),
+    }
+}
 
 /// A document past one of the bounds.
 ///
@@ -513,6 +561,37 @@ fn number_len(n: &Number) -> usize {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Text of exactly the limit is unchanged and one character more is cut,
+    /// counted in characters: a multi-byte one counts once and is not split.
+    #[test]
+    fn shown_keeps_the_front_and_marks_the_cut() {
+        assert_eq!(shown("", 0), "");
+        assert_eq!(shown("a", 0), "…");
+        for c in ["a", "é", "😀"] {
+            let exact = c.repeat(128);
+            assert_eq!(shown(&exact, 128), exact, "{c}");
+            assert_eq!(shown(&c.repeat(129), 128), format!("{exact}…"), "{c}");
+        }
+        assert_eq!(shown("aéb", 2), "aé…");
+    }
+
+    /// The same limit for a pointer, which keeps its end.
+    #[test]
+    fn shown_pointer_keeps_the_end_and_marks_the_cut() {
+        assert_eq!(shown_pointer("", 0), "");
+        assert_eq!(shown_pointer("/a", 0), "…");
+        for c in ["a", "é", "😀"] {
+            let exact = c.repeat(128);
+            assert_eq!(shown_pointer(&exact, 128), exact, "{c}");
+            assert_eq!(
+                shown_pointer(&c.repeat(129), 128),
+                format!("…{exact}"),
+                "{c}"
+            );
+        }
+        assert_eq!(shown_pointer("/aéb", 2), "…éb");
+    }
 
     fn jcs(value: &Value) -> usize {
         crate::jcs::canonicalize(value).unwrap().len()

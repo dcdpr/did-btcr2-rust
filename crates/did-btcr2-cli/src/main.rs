@@ -11,7 +11,7 @@
 #![forbid(unsafe_code)]
 
 use did_btcr2::{
-    ResolutionResult,
+    MinConf, ResolutionResult,
     document::{IntermediateDocument, SidecarData},
 };
 use did_btcr2_client::{
@@ -23,7 +23,7 @@ use onlyerror::Error;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::Write as _;
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -59,7 +59,7 @@ enum Command {
         sidecar: Option<PathBuf>,
         /// `--min-conf <n>`: confirmations a beacon signal needs before the
         /// resolver processes it (the resolver's default of six when absent).
-        min_conf: Option<NonZeroU32>,
+        min_conf: Option<MinConf>,
     },
     Update {
         did: String,
@@ -86,7 +86,7 @@ enum Command {
         /// `--ipfs-gateway` is not in it, so that resolve needs the gateway too.
         sidecar_out: Option<PathBuf>,
         /// `--min-conf <n>` for the resolve the update is built against.
-        min_conf: Option<NonZeroU32>,
+        min_conf: Option<MinConf>,
     },
     Deactivate {
         did: String,
@@ -112,7 +112,7 @@ enum Command {
         /// `--ipfs-gateway` is not in it, so that resolve needs the gateway too.
         sidecar_out: Option<PathBuf>,
         /// `--min-conf <n>` for the resolve the deactivation is built against.
-        min_conf: Option<NonZeroU32>,
+        min_conf: Option<MinConf>,
     },
 }
 
@@ -290,7 +290,7 @@ enum CliRunError {
         update_hash: String,
         /// The confirmations the resolution required: `--min-conf`, or
         /// `ResolutionOptions::DEFAULT_MIN_CONF` when the flag is absent.
-        min_conf: u32,
+        min_conf: u64,
     },
 
     /// `--beacon` names no beacon of the resolved document: no beacon of any
@@ -329,9 +329,15 @@ enum CliRunError {
     #[error("--ipfs-gateway <url> is refused")]
     IpfsGateway(#[source] did_btcr2_client::GatewayUrlError),
 
-    /// A URL flag's value is not UTF-8. It is refused unread and never
-    /// echoed, since it may carry a credential.
-    #[error("{flag} takes a URL in UTF-8; the value given is not, and it is not echoed")]
+    /// `--min-conf` names no `minConf`: it is not ASCII digits that do not
+    /// start with `0`, or is above 2^53 - 1. The rule it breaks is the source.
+    /// Refused while the arguments are parsed.
+    #[error("--min-conf <n> is refused")]
+    MinConf(#[source] did_btcr2::options::MinConfError),
+
+    /// The value of a URL flag or of `--min-conf` is not UTF-8. It is refused
+    /// unread and never echoed, since a URL may carry a credential.
+    #[error("{flag} takes a value in UTF-8; the value given is not, and it is not echoed")]
     NotUtf8 {
         /// The flag, as typed.
         flag: &'static str,
@@ -365,8 +371,8 @@ fn print_and_exit(text: &str) -> ! {
 
 /// The command line is parsed here rather than through `onlyargs::OnlyArgs`,
 /// whose `parse` can only return `CliError`: this binary's own refusals (a
-/// URL flag's value that is refused or not UTF-8, an unrecognized argument
-/// that looks like a URL, an unknown command) are typed `CliRunError`
+/// URL flag's or `--min-conf`'s value that is refused or not UTF-8, an
+/// unrecognized argument that looks like a URL, an unknown command) are typed `CliRunError`
 /// variants, never laundered through a `CliError` variant that would
 /// misdescribe them. onlyargs' value parsers and its `CliError` serve the
 /// rest.
@@ -578,11 +584,11 @@ fn parse_create(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command,
     })
 }
 
-/// The value after a URL flag, as UTF-8 text. A missing value is
+/// The value after a flag, as UTF-8 text. A missing value is
 /// `CliError::MissingValue`; a value that is not UTF-8 is
 /// [`CliRunError::NotUtf8`], refused unread and never echoed, since it may
 /// carry a credential (onlyargs' own parser would quote it).
-fn url_value(flag: &'static str, value: Option<OsString>) -> Result<String, CliRunError> {
+fn flag_text(flag: &'static str, value: Option<OsString>) -> Result<String, CliRunError> {
     value
         .ok_or_else(|| CliError::MissingValue(flag.to_string()))?
         .into_string()
@@ -594,8 +600,17 @@ fn url_value(flag: &'static str, value: Option<OsString>) -> Result<String, CliR
 /// normalized. A refusal is [`CliRunError::IpfsGateway`], naming the flag
 /// and why, never the value, which may carry a credential.
 fn gateway_flag(value: Option<OsString>) -> Result<String, CliRunError> {
-    let text = url_value("--ipfs-gateway", value)?;
+    let text = flag_text("--ipfs-gateway", value)?;
     did_btcr2_client::ipfs_gateway_base_url(&text).map_err(CliRunError::IpfsGateway)
+}
+
+/// `--min-conf <n>`: the value, by the string rule of the `minConf` resolution
+/// option (did-btcr2/src/data-structures.md:346), which is the core's
+/// [`MinConf`] parser. A refusal is [`CliRunError::MinConf`], naming the flag
+/// and the rule, never the value.
+fn min_conf_flag(value: Option<OsString>) -> Result<MinConf, CliRunError> {
+    let text = flag_text("--min-conf", value)?;
+    text.parse().map_err(CliRunError::MinConf)
 }
 
 /// An unrecognized argument, refused. One that looks like a URL
@@ -668,21 +683,16 @@ fn parse_resolve(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command
     let mut esplora_url: Option<String> = None;
     let mut ipfs_gateway: Option<String> = None;
     let mut sidecar: Option<PathBuf> = None;
-    let mut min_conf: Option<NonZeroU32> = None;
+    let mut min_conf: Option<MinConf> = None;
     while let Some(arg) = sub_args.next() {
         match arg.to_str() {
             Some(p @ "--network") => network = Some(sub_args.next().parse_str(p)?),
             Some("--esplora-url") => {
-                esplora_url = Some(url_value("--esplora-url", sub_args.next())?)
+                esplora_url = Some(flag_text("--esplora-url", sub_args.next())?)
             }
             Some("--ipfs-gateway") => ipfs_gateway = Some(gateway_flag(sub_args.next())?),
             Some(p @ "--sidecar") => sidecar = Some(sub_args.next().parse_path(p)?),
-            // `NonZeroU32`'s parser rejects `0` as an integer parse error, so a
-            // zero — which would let an unconfirmed-by-any-block signal count —
-            // is refused at the flag rather than laundered into "unset".
-            Some(p @ "--min-conf") => {
-                min_conf = Some(sub_args.next().parse_int::<NonZeroU32, _>(p)?)
-            }
+            Some("--min-conf") => min_conf = Some(min_conf_flag(sub_args.next())?),
             Some(s) if !s.starts_with('-') => {
                 if did.is_some() {
                     return Err(unknown_argument(arg));
@@ -733,7 +743,7 @@ fn parse_write(
     let mut ipfs_gateway: Option<String> = None;
     let mut sidecar: Option<PathBuf> = None;
     let mut sidecar_out: Option<PathBuf> = None;
-    let mut min_conf: Option<NonZeroU32> = None;
+    let mut min_conf: Option<MinConf> = None;
 
     while let Some(arg) = sub_args.next() {
         match arg.to_str() {
@@ -753,14 +763,12 @@ fn parse_write(
             Some("--yes") => yes = true,
             Some(p @ "--network") => network = Some(sub_args.next().parse_str(p)?),
             Some("--esplora-url") => {
-                esplora_url = Some(url_value("--esplora-url", sub_args.next())?)
+                esplora_url = Some(flag_text("--esplora-url", sub_args.next())?)
             }
             Some("--ipfs-gateway") => ipfs_gateway = Some(gateway_flag(sub_args.next())?),
             Some(p @ "--sidecar") => sidecar = Some(sub_args.next().parse_path(p)?),
             Some(p @ "--sidecar-out") => sidecar_out = Some(sub_args.next().parse_path(p)?),
-            Some(p @ "--min-conf") => {
-                min_conf = Some(sub_args.next().parse_int::<NonZeroU32, _>(p)?)
-            }
+            Some("--min-conf") => min_conf = Some(min_conf_flag(sub_args.next())?),
             Some(s) if !s.starts_with('-') => {
                 if did.is_some() {
                     return Err(unknown_argument(arg));
@@ -910,7 +918,7 @@ fn select_beacon<'d>(
 /// `--min-conf` flag.
 fn load_sidecar(
     sidecar: Option<PathBuf>,
-    min_conf: Option<NonZeroU32>,
+    min_conf: Option<MinConf>,
 ) -> Result<ResolutionOptions, CliRunError> {
     let sidecar_data = match sidecar {
         Some(path) => Some(parse_sidecar(&std::fs::read(path)?)?),
@@ -925,13 +933,12 @@ fn load_sidecar(
 /// Read a `--sidecar` file's bytes through the core's checked entry point,
 /// [`SidecarData::from_json_slice`], which scans them for nesting before it
 /// checks them as UTF-8: a file nested past the document depth bound is
-/// refused first, with the code of the member the nesting sits under
-/// (`INVALID_DID_UPDATE` under `updates`, `INVALID_OPTIONS` under
-/// `genesisDocument` and elsewhere), even when it is not UTF-8. Otherwise
-/// bytes that are not UTF-8 (not JSON text, RFC 8259 §8.1), text that is not
-/// JSON, JSON that is not sidecar data and a repeated member name are
-/// `INVALID_OPTIONS`; a repeat inside `genesisDocument` is reported only when
-/// nothing else is wrong with the file, whatever the order of its members.
+/// refused first, with a detail that says where the nesting sits, even when it
+/// is not UTF-8. Otherwise bytes that are not UTF-8 (not JSON text, RFC 8259
+/// §8.1), text that is not JSON, JSON that is not sidecar data and a repeated
+/// member name are refused; a repeat inside `genesisDocument` is reported only
+/// when nothing else is wrong with the file, whatever the order of its members.
+/// Every one of these refusals is `INVALID_OPTIONS`.
 fn parse_sidecar(bytes: &[u8]) -> Result<SidecarData, CliRunError> {
     Ok(SidecarData::from_json_slice(bytes).map_err(did_btcr2_client::Error::Btcr2)?)
 }
@@ -957,7 +964,7 @@ fn run_resolve(
     esplora_url: Option<String>,
     ipfs_gateway: Option<String>,
     sidecar: Option<PathBuf>,
-    min_conf: Option<NonZeroU32>,
+    min_conf: Option<MinConf>,
 ) -> Result<(), CliRunError> {
     let did: did_btcr2::identifier::Did = did_str.parse().map_err(CliRunError::DidParse)?;
     let opts = load_sidecar(sidecar, min_conf)?;
@@ -1216,7 +1223,7 @@ struct WriteDispatch {
     ipfs_gateway: Option<String>,
     sidecar: Option<PathBuf>,
     sidecar_out: Option<PathBuf>,
-    min_conf: Option<NonZeroU32>,
+    min_conf: Option<MinConf>,
 }
 
 /// Run a write operation (`update` or `deactivate`) through the facade.
@@ -1325,7 +1332,7 @@ struct WriteParams {
     sidecar: Option<PathBuf>,
     sidecar_out: Option<PathBuf>,
     /// `--min-conf` for the resolve the update is built against.
-    min_conf: Option<NonZeroU32>,
+    min_conf: Option<MinConf>,
 }
 
 /// Dispatch a write operation into the facade. Generic over the transport so a
@@ -1926,19 +1933,18 @@ fn stdout_json(value: &serde_json::Value) -> Result<String, serde_json::Error> {
 /// come together or not at all; where this says a `Code:` line, it means all
 /// three. Every subcommand's failure passes through
 /// here, so a malformed DID reports `INVALID_DID` (or `METHOD_NOT_SUPPORTED`)
-/// whichever subcommand parsed it, while argument (an unparseable
+/// whichever subcommand parsed it, while argument (a refused
 /// `--min-conf` included), I/O, key, JSON (a `--patch` or
 /// `--intermediate-document` file that is not JSON, unless it nests past the
 /// document depth bound: a `--patch` then prints `INVALID_DID_UPDATE` and an
 /// `--intermediate-document` `INVALID_DID_DOCUMENT`, at any depth, the scan
 /// coming before every other check of the file) and transport failures
-/// (an unreachable Esplora) print no `Code:` line; the HTTP binding reports an
-/// unparseable `minConf` as `INVALID_OPTIONS` and an unreachable Esplora as
+/// (an unreachable Esplora) print no `Code:` line; the HTTP binding reports a
+/// refused `minConf` as `INVALID_OPTIONS` and an unreachable Esplora as
 /// `INTERNAL_ERROR`. A `--sidecar` file is read through the core's
 /// `SidecarData::from_json_slice`, so one nested past the document depth bound
-/// prints the code of the member the nesting sits under (`INVALID_DID_UPDATE`
-/// under `updates`, `INVALID_OPTIONS` under `genesisDocument` and elsewhere)
-/// even when it is not UTF-8, and a `--patch` file nested past the bound
+/// prints `INVALID_OPTIONS` and where the nesting sits, even when it is not
+/// UTF-8, and a `--patch` file nested past the bound
 /// prints `INVALID_DID_UPDATE` even when it is not UTF-8; otherwise a sidecar
 /// that is not UTF-8, not JSON or not sidecar data, or that repeats a member
 /// name, its `genesisDocument` included, prints `INVALID_OPTIONS`, the code
@@ -2527,7 +2533,7 @@ mod tests {
                 assert_eq!(
                     printed,
                     format!(
-                        "Error: {flag} takes a URL in UTF-8; the value given is not, and it is \
+                        "Error: {flag} takes a value in UTF-8; the value given is not, and it is \
                          not echoed\n"
                     ),
                     "{command} {flag}"
@@ -2636,19 +2642,57 @@ mod tests {
         }
     }
 
+    /// The commands that resolve, each of which takes `--min-conf`.
+    const RESOLVING_COMMANDS: [&str; 3] = ["resolve", "update", "deactivate"];
+
+    /// `--min-conf` takes the `minConf` strings of the specification
+    /// (did-btcr2/src/data-structures.md:346) and refuses every other value
+    /// while the arguments are parsed, so before any request.
     #[test]
     fn test_parse_min_conf() {
-        let parsed = Args::parse(args_from_strings(&[
-            "resolve",
-            "--min-conf",
-            "1",
-            SAMPLE_DID,
-        ]))
-        .unwrap();
-        let Command::Resolve { min_conf, .. } = parsed.command else {
-            panic!("expected Resolve");
-        };
-        assert_eq!(min_conf, Some(NonZeroU32::MIN));
+        use did_btcr2::options::MinConfError;
+
+        for command in RESOLVING_COMMANDS {
+            for (text, value) in [
+                ("1", 1),
+                ("6", 6),
+                ("4294967296", 1 << 32),
+                ("9007199254740991", (1 << 53) - 1),
+            ] {
+                let args = command_with(command, "--min-conf", OsString::from(text));
+                let parsed = Args::parse(args).expect("a minConf parses");
+                let (Command::Resolve { min_conf, .. }
+                | Command::Update { min_conf, .. }
+                | Command::Deactivate { min_conf, .. }) = parsed.command
+                else {
+                    panic!("{command}: expected a command that resolves");
+                };
+                assert_eq!(min_conf.map(MinConf::get), Some(value), "{command} {text}");
+            }
+
+            for (bad, expected) in [
+                ("06", MinConfError::Form),
+                ("+2", MinConfError::Form),
+                ("-2", MinConfError::Form),
+                ("0", MinConfError::Form),
+                ("six", MinConfError::Form),
+                ("", MinConfError::Form),
+                ("6.0", MinConfError::Form),
+                ("9007199254740992", MinConfError::OutOfRange),
+            ] {
+                let args = command_with(command, "--min-conf", OsString::from(bad));
+                let err = Args::parse(args).expect_err("not a minConf");
+                assert!(
+                    matches!(err, CliRunError::MinConf(e) if e == expected),
+                    "{command} `{bad}`: got {err:?}"
+                );
+                assert_eq!(
+                    render_error(&err),
+                    format!("Error: --min-conf <n> is refused\n  Caused by: {expected}\n"),
+                    "{command} `{bad}`"
+                );
+            }
+        }
 
         // Absent: the resolver's default applies, the CLI pins nothing.
         let parsed = Args::parse(args_from_strings(&["resolve", SAMPLE_DID])).unwrap();
@@ -2656,36 +2700,34 @@ mod tests {
             panic!("expected Resolve");
         };
         assert_eq!(min_conf, None);
+    }
 
-        // Zero and non-numbers are refused at the flag.
-        for bad in ["0", "six", "-1"] {
-            let err = Args::parse(args_from_strings(&[
-                "resolve",
-                "--min-conf",
-                bad,
-                SAMPLE_DID,
-            ]))
-            .expect_err("a minConf that is not a positive integer is refused");
+    /// A `--min-conf` value that is not UTF-8 is refused unread, and a
+    /// missing one is a missing value, each naming the flag.
+    #[test]
+    fn a_min_conf_that_is_not_utf8_or_missing_names_the_flag() {
+        use std::os::unix::ffi::OsStringExt as _;
+        for command in RESOLVING_COMMANDS {
+            let args = command_with(command, "--min-conf", OsString::from_vec(b"6\xff".to_vec()));
+            let err = Args::parse(args.clone()).expect_err("not UTF-8");
             assert!(
-                matches!(err, CliRunError::Cli(CliError::ParseIntError(ref flag, ..)) if flag == "--min-conf"),
-                "`{bad}`: got {err:?}"
+                matches!(err, CliRunError::NotUtf8 { flag: "--min-conf" }),
+                "{command}: got {err:?}"
+            );
+            assert_eq!(
+                render_error(&err),
+                "Error: --min-conf takes a value in UTF-8; the value given is not, and it is not \
+                 echoed\n",
+                "{command}"
+            );
+
+            let without_value = args[..args.len() - 1].to_vec();
+            let err = Args::parse(without_value).expect_err("no value");
+            assert!(
+                matches!(err, CliRunError::Cli(CliError::MissingValue(ref flag)) if flag == "--min-conf"),
+                "{command}: got {err:?}"
             );
         }
-
-        // The write subcommands take it for the resolve they build against.
-        let parsed = Args::parse(args_from_strings(&[
-            "deactivate",
-            "--min-conf",
-            "2",
-            "--key-stdin",
-            "--yes",
-            SAMPLE_DID,
-        ]))
-        .unwrap();
-        let Command::Deactivate { min_conf, .. } = parsed.command else {
-            panic!("expected Deactivate");
-        };
-        assert_eq!(min_conf, NonZeroU32::new(2));
     }
 
     #[test]
@@ -5107,8 +5149,8 @@ mod tests {
         }
     }
 
-    /// Failures that are not resolution outcomes (argument conflicts, an
-    /// unparseable `--min-conf`, I/O, JSON, network selection, an unreachable
+    /// Failures that are not resolution outcomes (argument conflicts, a
+    /// refused `--min-conf`, I/O, JSON, network selection, an unreachable
     /// Esplora) print their chain and no `Code:` line.
     #[test]
     fn render_error_prints_no_code_for_errors_outside_the_spec() {
@@ -5237,7 +5279,7 @@ mod tests {
     #[test]
     fn every_error_variant_has_an_explicit_message() {
         let enums = [
-            (include_str!("main.rs"), "CliRunError", 21),
+            (include_str!("main.rs"), "CliRunError", 22),
             (include_str!("keyload.rs"), "KeyError", 5),
         ];
         for (src, name, count) in enums {
@@ -5284,6 +5326,7 @@ mod tests {
                 CliRunError::AmbiguousBeacon { .. } => "AmbiguousBeacon",
                 CliRunError::EsploraUrl(_) => "EsploraUrl",
                 CliRunError::IpfsGateway(_) => "IpfsGateway",
+                CliRunError::MinConf(_) => "MinConf",
                 CliRunError::NotUtf8 { .. } => "NotUtf8",
                 CliRunError::UrlArgument => "UrlArgument",
                 CliRunError::UnknownCommand => "UnknownCommand",
@@ -5299,6 +5342,11 @@ mod tests {
         );
         let samples: Vec<(CliRunError, &str)> = vec![
             (
+                Args::parse(args_from_strings(&["resolve", SAMPLE_DID, "--network"]))
+                    .expect_err("--network needs a value"),
+                "invalid command-line arguments",
+            ),
+            (
                 Args::parse(args_from_strings(&[
                     "resolve",
                     "--min-conf",
@@ -5306,7 +5354,7 @@ mod tests {
                     SAMPLE_DID,
                 ]))
                 .expect_err("`six` is not a minConf"),
-                "invalid command-line arguments",
+                "--min-conf <n> is refused",
             ),
             (
                 CliRunError::DidParse(did_btcr2::error::Btcr2Error::invalid_did("x")),
@@ -5399,7 +5447,7 @@ mod tests {
                 CliRunError::NotUtf8 {
                     flag: "--ipfs-gateway",
                 },
-                "--ipfs-gateway takes a URL in UTF-8; the value given is not, and it is not echoed",
+                "--ipfs-gateway takes a value in UTF-8; the value given is not, and it is not echoed",
             ),
             (
                 CliRunError::UrlArgument,
@@ -5414,7 +5462,7 @@ mod tests {
 
         let names: std::collections::BTreeSet<&str> =
             samples.iter().map(|(err, _)| variant_name(err)).collect();
-        assert_eq!(names.len(), 21, "one sample per variant: {names:?}");
+        assert_eq!(names.len(), 22, "one sample per variant: {names:?}");
 
         for (err, expected) in &samples {
             let message = err.to_string();
@@ -6036,10 +6084,10 @@ mod tests {
         let opts = load_sidecar(Some(sidecar_path.clone()), None).expect("load_sidecar");
         assert_eq!(opts.min_conf, None, "no --min-conf pins nothing");
         assert_eq!(
-            load_sidecar(None, NonZeroU32::new(3))
+            load_sidecar(None, MinConf::new(3))
                 .expect("load_sidecar")
                 .min_conf,
-            NonZeroU32::new(3),
+            MinConf::new(3),
             "--min-conf reaches the resolution options"
         );
         let result = client
@@ -6211,7 +6259,7 @@ mod tests {
         for (text, names) in [
             (&b"{ this is not json"[..], "not JSON"),
             (&[b'{', 0xff, b'}'][..], "not UTF-8"),
-            (&br#"{"updates": [1]}"#[..], "sidecar data"),
+            (&br#"{"updates": 5}"#[..], "sidecar data"),
             (&b"[]"[..], "sidecar data"),
         ] {
             let err = load_sidecar_bytes(text).expect_err("not sidecar data");
@@ -6970,9 +7018,10 @@ mod tests {
     }
 
     /// A `--sidecar` file nested past the document bound that is also not
-    /// UTF-8 prints the depth code of the member the nesting sits under, as
-    /// the HTTP binding answers, wherever the invalid byte sits: the bytes are
-    /// scanned before they are checked as UTF-8.
+    /// UTF-8 prints `INVALID_OPTIONS` with the depth cause and the detail of
+    /// the member the nesting sits under, as the HTTP binding answers, wherever
+    /// the invalid byte sits: the bytes are scanned before they are checked as
+    /// UTF-8.
     #[test]
     fn a_deep_sidecar_file_that_is_not_utf8_prints_the_depth_code() {
         let invalid = [0xff_u8];
@@ -6988,18 +7037,20 @@ mod tests {
             b"",
             b"]}",
         ));
-        for (label, bytes, error_code) in [
-            ("genesis", genesis, ErrorCode::InvalidOptions),
+        const GENESIS: &str = "the sidecar genesis document nests past";
+        const UPDATE: &str = "updates entry 0: the update nests past";
+        for (label, bytes, detail) in [
+            ("genesis", genesis, GENESIS),
             (
                 "genesis led by the invalid byte",
                 genesis_led_by_invalid,
-                ErrorCode::InvalidOptions,
+                GENESIS,
             ),
-            ("updates", updates, ErrorCode::InvalidDidUpdate),
+            ("updates", updates, UPDATE),
             (
                 "updates led by the invalid byte",
                 updates_led_by_invalid,
-                ErrorCode::InvalidDidUpdate,
+                UPDATE,
             ),
         ] {
             assert!(std::str::from_utf8(&bytes).is_err(), "{label}: not UTF-8");
@@ -7010,8 +7061,9 @@ mod tests {
             let CliRunError::Client(did_btcr2_client::Error::Btcr2(core)) = &err else {
                 panic!("{label}: expected a core error, got {err:?}");
             };
-            assert_eq!(core.code(), error_code, "{label}");
-            assert_depth_printed(label, &err, error_code);
+            assert_eq!(core.code(), ErrorCode::InvalidOptions, "{label}");
+            assert_depth_printed(label, &err, ErrorCode::InvalidOptions);
+            assert!(core.detail().starts_with(detail), "{label}: {core:?}");
             assert!(
                 !render_error(&err).contains("UTF-8"),
                 "{label}: the depth breach wins over the UTF-8 fault"
@@ -7205,7 +7257,7 @@ mod tests {
         a: &AnnouncedOnce,
         patch: Option<PathBuf>,
         dry_run: bool,
-        min_conf: Option<NonZeroU32>,
+        min_conf: Option<MinConf>,
         sidecar_out: Option<PathBuf>,
     ) -> WriteParams {
         WriteParams {
@@ -7241,7 +7293,7 @@ mod tests {
     /// other cause of the same refusal (a sidecar for another DID), cites no
     /// specification file, ends without a period, gives no advice to remove
     /// the update, and prints no `Code:` line.
-    fn assert_refused_for_u1(err: &CliRunError, u1_hash: &str, min_conf: u32) {
+    fn assert_refused_for_u1(err: &CliRunError, u1_hash: &str, min_conf: u64) {
         match err {
             CliRunError::UnprocessedAnnouncement {
                 resolved: 1,
@@ -7303,6 +7355,115 @@ mod tests {
         assert_refused_for_u1(&err, &a.u1_hash, 6);
     }
 
+    /// The JSON Document Hash of `update`, computed without the core: an
+    /// update's member names are ASCII and its numbers small integers, so
+    /// serde_json's sorted, compact text is its RFC 8785 form.
+    fn json_document_hash_of(update: &serde_json::Value) -> String {
+        use esploda::bitcoin::hashes::{Hash as _, sha256};
+        hex::encode(sha256::Hash::hash(update.to_string().as_bytes()).to_byte_array())
+    }
+
+    /// U1's entry in the sidecar gets a malformed member after U1 was
+    /// broadcast. Resolution would refuse the entry only on applying it, so
+    /// the sidecar loads, and the entry still counts as announced: a second
+    /// update for version 2 is refused and nothing more is broadcast. An entry
+    /// whose `targetVersionId` is written `2.0`, as a tool that holds numbers
+    /// as doubles writes `2` back, keeps U1's hash, so the refusal names U1.
+    #[test]
+    fn a_malformed_sidecar_update_still_blocks_a_second_announcement() {
+        for (member, malformed, keeps_hash) in [
+            ("sourceHash", r#""not a hash=""#, false),
+            ("targetHash", "7", false),
+            ("proof", "{}", false),
+            ("patch", r#"[["remove","/x"]]"#, false),
+            ("targetVersionId", "2.0", true),
+            ("targetVersionId", "2e0", true),
+            ("targetVersionId", "0.2e1", true),
+        ] {
+            let mut a = announce_once();
+            a.state.tip.set(102);
+            let mut sidecar: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(&a.sidecar).expect("U1's sidecar was written"),
+            )
+            .expect("U1's sidecar is JSON");
+            assert_eq!(json_document_hash_of(&sidecar["updates"][0]), a.u1_hash);
+            // Written as text, so the file holds the number as spelled here.
+            sidecar["updates"][0][member] = serde_json::json!("@@");
+            let text = sidecar.to_string().replace(r#""@@""#, malformed);
+            let sidecar: serde_json::Value =
+                serde_json::from_str(&text).expect("the rewritten sidecar is JSON");
+            did_btcr2::Update::from_json_value(sidecar["updates"][0].clone())
+                .expect_err("the entry is no longer a signed update");
+            if !keeps_hash {
+                a.u1_hash = json_document_hash_of(&sidecar["updates"][0]);
+            }
+            std::fs::write(&a.sidecar, text).expect("the sidecar is rewritten");
+
+            let patch = second_patch(&a);
+            let out = unique_temp_path("u2-malformed-sidecar-out");
+            let result = execute_write(
+                &a.client,
+                second_write(&a, Some(patch.clone()), false, None, Some(out.clone())),
+                || unreachable!("--yes skips the broadcast confirm"),
+            );
+            let _ = std::fs::remove_file(&patch);
+            let _ = std::fs::remove_file(&a.sidecar);
+            assert_eq!(
+                a.state.post_tx_calls.get(),
+                1,
+                "{member} {malformed}: U2 is not broadcast"
+            );
+            assert!(
+                !out.exists(),
+                "{member} {malformed}: a refused update emits no sidecar"
+            );
+            let err = result.expect_err("U2 is refused while U1 is unprocessed");
+            assert_refused_for_u1(&err, &a.u1_hash, 6);
+        }
+    }
+
+    /// `--sidecar-out` writes the input sidecar's updates back as they were
+    /// read, one with malformed members included, followed by the new update.
+    #[test]
+    fn sidecar_out_keeps_a_malformed_update() {
+        let a = announce_once();
+        a.state.tip.set(110);
+        a.state.mine_height.set(110);
+        let mut input: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&a.sidecar).expect("U1's sidecar was written"))
+                .expect("U1's sidecar is JSON");
+        let mut malformed = input["updates"][0].clone();
+        malformed["proof"] = serde_json::json!({ "x": 1 });
+        malformed["patch"] = serde_json::json!("none");
+        input["updates"]
+            .as_array_mut()
+            .expect("updates is an array")
+            .insert(0, malformed);
+        std::fs::write(&a.sidecar, input.to_string()).expect("the sidecar is rewritten");
+
+        let patch = second_patch(&a);
+        let out = unique_temp_path("malformed-sidecar-out");
+        let result = execute_write(
+            &a.client,
+            second_write(&a, Some(patch.clone()), false, None, Some(out.clone())),
+            || unreachable!("--yes skips the broadcast confirm"),
+        );
+        let written = std::fs::read(&out);
+        let _ = std::fs::remove_file(&patch);
+        let _ = std::fs::remove_file(&a.sidecar);
+        let _ = std::fs::remove_file(&out);
+        result.expect("the unannounced malformed update has no effect");
+        let written: serde_json::Value =
+            serde_json::from_slice(&written.expect("the merged sidecar was written"))
+                .expect("the merged sidecar is JSON");
+        let written = written["updates"].as_array().expect("updates is an array");
+        assert_eq!(written.len(), 3);
+        assert_eq!(
+            written[..2],
+            input["updates"].as_array().expect("an array")[..]
+        );
+    }
+
     /// A dry run is refused the same way, and the refusal names the
     /// `--min-conf` the resolution used: 3 confirmations are below 4.
     #[test]
@@ -7312,7 +7473,7 @@ mod tests {
         let patch = second_patch(&a);
         let result = execute_write(
             &a.client,
-            second_write(&a, Some(patch.clone()), true, NonZeroU32::new(4), None),
+            second_write(&a, Some(patch.clone()), true, MinConf::new(4), None),
             || unreachable!("--yes skips the broadcast confirm"),
         );
         let _ = std::fs::remove_file(&patch);

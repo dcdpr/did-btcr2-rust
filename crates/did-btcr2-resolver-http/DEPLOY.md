@@ -155,9 +155,12 @@ Exactly this, and nothing more:
   the process is still safe to restart at any time; the cost of a restart is one resolution per
   DID.
 - **`POST` with sidecar data:** `POST /1.0/identifiers/{did}` takes the resolution options as
-  one JSON object in the body (DID Resolution §12.1) — `{"sidecar": {…}, "versionId": 2}`;
-  `versionId` and `minConf` are accepted as a JSON number or as a string of decimal digits
-  (`"2"`), `versionTime` as a string, `noCache` as a boolean; `Accept` stays in the header — so
+  one JSON object in the body (DID Resolution §12.1) — `{"sidecar": {…}, "versionId": "2"}`;
+  `versionId` is a string of ASCII digits that does not start with `0`, `minConf` the same or a
+  JSON number with an integer value (`6`), each from 1 to 2^53 - 1; `versionTime` is a string of
+  the form `YYYY-MM-DDThh:mm:ssZ` (no offset, no fraction); `noCache` is a boolean. The query
+  string of a `GET` takes the same text forms, and any other value is a `400 INVALID_OPTIONS`
+  whose detail does not quote it. `Accept` stays in the header — so
   a caller can hand the resolver the off-chain update payload a Singleton beacon leaves off the
   chain, and the SMT Proofs an SMT beacon signal needs. The `Content-Type` must be absent,
   `application/json` or any `*/*+json`, else a bodiless `415` decided on the headers before any body
@@ -187,14 +190,13 @@ Exactly this, and nothing more:
   - The update and document bounds are fixed and are not operator settings: a document past
     256 KiB (its RFC 8785 serialisation) or 64 levels of nesting, or an update with more than
     1000 patch operations, is invalid. A `POST` body nested past that bound (with the few
-    levels a sidecar adds around a document) is refused before it is parsed:
-    `500 INVALID_DID_UPDATE` under `sidecar.updates`, `400 INVALID_OPTIONS` under
-    `sidecar.genesisDocument` (a genesis document that deep is not the one the DID committed
-    to) and anywhere else, whatever the depth. This refusal comes before every other fault of
-    the body, so a request that also has a client-side fault (a bad `versionId`, an unknown
-    option) and a too-deep sidecar update gets the 500, not a 400. A sidecar update over the
-    operation limit is refused while the body is parsed (`400 INVALID_OPTIONS`, like any
-    malformed sidecar).
+    levels a sidecar adds around a document) is refused before it is parsed, whatever the
+    depth: `400 INVALID_OPTIONS`, with a detail that says where it nests too deep (the entry of
+    `sidecar.updates`, `sidecar.genesisDocument`, or the body). This refusal comes before every
+    other fault of the body, so a request that also has a bad `versionId` or an unknown option
+    gets the depth detail, not that fault's. A sidecar update over the operation limit is
+    refused when the resolution applies it (`500 INVALID_DID_UPDATE`), before any of its
+    operations runs; one that is never applied has no effect.
   - What the budget does not do: it bounds one resolution, not the service's total upstream
     traffic. One unauthenticated `POST` can still cost up to the budget in upstream calls, and a
     stream of them costs that each time, so a hosted Esplora's rate limit is protected only by
@@ -226,7 +228,8 @@ Exactly this, and nothing more:
   (`FIXTURES.md` §7.2): its three updates travel in the sidecar, so it needs no gateway, and it
   answers `410` with `deactivated: true`, which matches.
 - **Logs:** one JSON object per request on stderr, fields in this order: `method`, `path` (the
-  raw request-target), `did` (the decoded DID when the path parsed as one, else `null`),
+  request-target, at most its first 1024 characters), `did` (the decoded DID when the path
+  parsed as one, else `null`),
   `accept`, `status`, `latency_ms`, `cache`, `network`, `body_bytes` (bytes of request body the
   shell read; `0` for a bodiless request, for every method but `POST`, and for a `POST` refused
   on its `Content-Type`), `sidecar_updates`
@@ -243,6 +246,10 @@ Exactly this, and nothing more:
     `\u{1b}`). A consumer comparing `path` against what the client sent must unescape it once
     more. For a well-formed request — percent-encoded ASCII — the two forms coincide and the
     field reads as sent.
+  - Each of the three keeps at most the first 1024 characters of what the client sent, counted
+    before escaping, and a longer one ends in the escaped mark `\u{2026}`. `did` is still read
+    from the whole target. The pass-through check's target is far below the limit. The error
+    chain's line is cut the same way at 4096 characters.
   - `cache` is `hit`, `miss`, `bypass`, or `n/a`. `bypass` is every `POST` that reached the
     resolver: neither read from nor written to the cache. `n/a` has two readings: the request never reached the
     resolver (a rejected request, `/health`, `/demo`, a handler panic), or the resolver that served it
@@ -710,7 +717,7 @@ committed twice — the `jq` line extracts it).
 H='Accept: application/did-resolution'; J='Content-Type: application/json'
 UPDATED_DID=<FIXTURES.md §7.1>; DEACTIVATED_DID=<FIXTURES.md §7.2>
 jq -c '{sidecar: .}' crates/did-btcr2-resolver-http/demo/updated-v2.sidecar.json > /tmp/updated.body
-jq -c '{sidecar: ., versionId: 1}' crates/did-btcr2-resolver-http/demo/updated-v2.sidecar.json > /tmp/updated-v1.body
+jq -c '{sidecar: ., versionId: "1"}' crates/did-btcr2-resolver-http/demo/updated-v2.sidecar.json > /tmp/updated-v1.body
 jq -c '{sidecar: .sidecar}' fixtures/chain/minted/clean-rotating-beacons.json > /tmp/deactivated.body
 head -c 2048 /dev/zero > /tmp/2k.bin
 curl -sS -i -H "$H" "https://$HOST/1.0/identifiers/$UPDATED_DID"                                                        # 400 MISSING_UPDATE_DATA — GET cannot show it
@@ -756,7 +763,7 @@ an `x1` DID, or that repeats a member name → `400 INVALID_OPTIONS`; an update 
 `400 MISSING_UPDATE_DATA`, because did-btcr2#393 declares that it refines `INVALID_OPTIONS`; an update
 present but failing proof or hash verification → `500 INVALID_DID_UPDATE`, which refines
 `INVALID_DID_DOCUMENT` (also 500); an SMT Proof missing for an SMT Beacon signal →
-`400 MISSING_UPDATE_DATA`; an SMT Proof that does not verify for the DID, or two for one root that
+`400 MISSING_UPDATE_DATA`; an SMT Proof that is malformed or does not verify for the DID, or two for one root that
 announce different updates → `400 INVALID_SIGNAL_DATA`, which also refines `INVALID_OPTIONS`; a CAS
 Announcement fetched from the gateway that is not JSON, not a JSON object, not an announcement, or
 whose JSON Document Hash is not the signal's → `500 INVALID_DID_UPDATE` (did-btcr2#429). The

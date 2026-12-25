@@ -52,6 +52,7 @@ use std::time::{Duration, Instant};
 use did_btcr2::document::{ResolutionOptions, ResolutionResult};
 use did_btcr2::error::Btcr2Error;
 use did_btcr2::identifier::Did;
+use did_btcr2::limits;
 use did_btcr2_client::network_name;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -77,6 +78,15 @@ pub use resolve::{
 /// body; what the shell library does with a declared-but-unsent remainder
 /// when the request is dropped is the library's (see `serve_one`).
 pub const BODY_LIMIT: usize = 1 << 20;
+
+/// The most characters of a request-target, a method or an `Accept` header a
+/// log line shows. A target with a percent-encoded DID and every documented
+/// option is shorter; the shell library reads a request line of any length.
+const LOGGED_TARGET_CHARS: usize = 1024;
+
+/// The most characters of a diagnostic a log line shows. An ordinary chain of
+/// causes fits; a cause can quote sidecar text up to [`BODY_LIMIT`].
+const LOGGED_DIAGNOSTIC_CHARS: usize = 4096;
 
 /// The request method, parsed once where the request enters the binding.
 /// Method names are case-sensitive (RFC 9110 §9.1), so `post` is `Other`.
@@ -517,8 +527,9 @@ pub fn abort_on_unhandled_panic() {
 /// DID segment. The logged method is the one received, so a rejected `POST`
 /// is logged as such. Both are client-supplied and `tiny_http` passes ASCII
 /// control characters through, so the method, the target and the diagnostic
-/// (which can carry a backend's response body) are escaped before they reach
-/// stderr: no terminal control sequence or forged log line gets in.
+/// (which can carry a backend's response body) are cut and escaped before they
+/// reach stderr ([`log_text`]): no terminal control sequence or forged log line
+/// gets in, and no line grows with the request.
 ///
 /// A panic while handling is caught here: the request is answered with the
 /// crate's own 500 `INTERNAL_ERROR` body (not `tiny_http`'s bodiless default)
@@ -540,7 +551,7 @@ fn serve_one(mut request: tiny_http::Request, resolver: &impl Resolve) {
     let started = Instant::now();
     let method = Method::from(request.method().as_str());
     let target = request.url().to_string();
-    let shown_target = escape_for_log(&target);
+    let shown_target = log_text(&target, LOGGED_TARGET_CHARS);
     let (path, query) = match target.split_once('?') {
         Some((p, q)) => (p.to_string(), Some(q.to_string())),
         None => (target.clone(), None),
@@ -644,7 +655,7 @@ fn serve_one(mut request: tiny_http::Request, resolver: &impl Resolve) {
         )
     );
     if let Some(diagnostic) = &response.diagnostic {
-        eprintln!("{}", escape_for_log(diagnostic));
+        eprintln!("{}", diagnostic_line(diagnostic));
     }
     let mut out = tiny_http::Response::from_data(response.body).with_status_code(response.status);
     for (name, value) in &response.headers {
@@ -680,15 +691,30 @@ fn escape_for_log(s: &str) -> String {
     s.chars().flat_map(char::escape_default).collect()
 }
 
+/// Client-supplied text for a stderr line: at most its first `max_chars`
+/// characters, with a `…` when it was cut, then escaped ([`escape_for_log`]).
+/// The cut comes first, so it never splits an escape, and the mark is written as
+/// its escape, `\u{2026}`, like every non-ASCII character of the line.
+fn log_text(text: &str, max_chars: usize) -> String {
+    escape_for_log(&limits::shown(text, max_chars))
+}
+
+/// The line that follows a request's line when the response has a diagnostic.
+fn diagnostic_line(diagnostic: &str) -> String {
+    log_text(diagnostic, LOGGED_DIAGNOSTIC_CHARS)
+}
+
 /// One request as the shell logs it: a single JSON object on stderr. Field
 /// order is the declaration order. `method`, `path` and `accept` are client
-/// text and are escaped (`escape_for_log`) before they are JSON-encoded, so a
-/// control character shows as its Rust escape rather than reaching the
-/// terminal. That is two layers: after JSON-decoding the field a consumer
+/// text: each is cut to its first [`LOGGED_TARGET_CHARS`] characters, a longer
+/// one ending in `\u{2026}`, and escaped ([`log_text`]) before it is
+/// JSON-encoded, so a control character shows as its Rust escape rather than
+/// reaching the terminal. That is two layers: after JSON-decoding the field a consumer
 /// holds `char::escape_default` text (`\"`, `\u{e9}`, `\u{1b}`), not the
 /// request-target, and must unescape once more to compare with what the
-/// client sent; for percent-encoded ASCII the two coincide. `did` is the
-/// re-encoded parse result, never client bytes. `cache` is `hit`, `miss`,
+/// client sent; for percent-encoded ASCII within the limit the two coincide.
+/// `did` is the re-encoded parse result of the whole request-target, never
+/// client bytes. `cache` is `hit`, `miss`,
 /// `bypass` or `n/a`, and `n/a` means either that the resolver was not
 /// reached or that the resolver serving the request has no cache — see
 /// [`cache_label`]. `body_bytes` is the count the shell read (at most
@@ -742,10 +768,10 @@ fn request_log_line(
     sidecar_updates: Option<usize>,
 ) -> String {
     let line = RequestLog {
-        method: escape_for_log(method),
-        path: escape_for_log(target),
+        method: log_text(method, LOGGED_TARGET_CHARS),
+        path: log_text(target, LOGGED_TARGET_CHARS),
         did: did.map(|d| d.encode().to_owned()),
-        accept: accept.map(escape_for_log),
+        accept: accept.map(|accept| log_text(accept, LOGGED_TARGET_CHARS)),
         status,
         latency_ms: u64::try_from(latency.as_millis()).unwrap_or(u64::MAX),
         cache: cache_label(cache),
@@ -1222,6 +1248,113 @@ mod tests {
         assert_eq!(map["accept"], json!("text/\\u{7}plain"));
     }
 
+    /// How the mark of a cut reads in a log line.
+    const MARK: &str = r"\u{2026}";
+
+    /// The `path` field of the log line for `target`, a GET of the DID it names.
+    fn logged_path(target: &str) -> String {
+        let path = target.split_once('?').map_or(target, |(path, _)| path);
+        let line = request_log_line(
+            "GET",
+            target,
+            did_for_log(path).as_ref(),
+            None,
+            400,
+            Duration::ZERO,
+            None,
+            0,
+            None,
+        );
+        let map = parse_line(&line);
+        assert_eq!(
+            map["did"].as_str(),
+            did_for_log(path).as_ref().map(Did::encode),
+            "the DID is read from the whole target"
+        );
+        map["path"].as_str().expect("a string").to_string()
+    }
+
+    /// A request-target of 1024 characters is logged whole and a longer one is
+    /// cut there, before it is escaped, and marked. The DID is still logged.
+    #[test]
+    fn request_log_line_cuts_a_long_target() {
+        let exact = format!("/{}", "a".repeat(1023));
+        assert_eq!(logged_path(&exact), exact);
+        assert_eq!(logged_path(&format!("{exact}a")), format!("{exact}{MARK}"));
+
+        // The cut counts characters of the target, not of its escapes.
+        let control = "\x1b".repeat(1024);
+        let escaped = r"\u{1b}".repeat(1024);
+        assert_eq!(logged_path(&control), escaped);
+        assert_eq!(
+            logged_path(&format!("{control}\x1b")),
+            format!("{escaped}{MARK}")
+        );
+
+        let did = did_on(Network::Mainnet);
+        let target = format!("{}?versionId={}TAIL", resolve_path(&did), "9".repeat(5000));
+        let path = logged_path(&target);
+        assert!(path.starts_with(&resolve_path(&did)), "{path}");
+        assert!(path.ends_with(MARK), "{path}");
+        assert!(!path.contains("TAIL"), "{path}");
+        assert_eq!(path.len(), 1024 + MARK.len());
+    }
+
+    /// `method` and `accept` are cut as the target is.
+    #[test]
+    fn request_log_line_cuts_a_long_accept() {
+        let exact = "x".repeat(1024);
+        let long = format!("{exact}TAIL");
+        for (sent, logged) in [(&exact, exact.clone()), (&long, format!("{exact}{MARK}"))] {
+            let line = request_log_line(
+                sent,
+                "/x",
+                None,
+                Some(sent),
+                405,
+                Duration::ZERO,
+                None,
+                0,
+                None,
+            );
+            let map = parse_line(&line);
+            assert_eq!(map["accept"], json!(logged));
+            assert_eq!(map["method"], json!(logged));
+        }
+    }
+
+    /// The diagnostic line has its own, larger limit: a chain of ordinary
+    /// causes is logged whole, one that quotes a long sidecar text is cut.
+    #[test]
+    fn the_diagnostic_line_keeps_a_normal_chain_and_cuts_a_long_one() {
+        let refused = |cause: String| {
+            let error = Btcr2Error::invalid_did_update("the update is invalid").with_source(
+                Btcr2Error::invalid_did_update("a member is malformed")
+                    .with_source(std::io::Error::other(cause)),
+            );
+            problem::map_client_error(did_btcr2_client::Error::Btcr2(error))
+                .1
+                .expect("a 500 has a diagnostic")
+        };
+
+        let normal = refused("unknown variant `move_all` at line 1".to_string());
+        assert_eq!(normal.matches("Caused by").count(), 3, "{normal}");
+        assert_eq!(diagnostic_line(&normal), escape_for_log(&normal));
+
+        let long = refused(format!("{}TAIL", "a".repeat(10_000)));
+        assert!(long.ends_with("TAIL"), "the chain has the whole cause");
+        let line = diagnostic_line(&long);
+        let kept: String = long.chars().take(4096).collect();
+        assert_eq!(line, format!("{}{MARK}", escape_for_log(&kept)));
+
+        let exact = "d".repeat(4096);
+        assert_eq!(diagnostic_line(&exact), exact);
+        assert_eq!(
+            diagnostic_line(&format!("{exact}d")),
+            format!("{exact}{MARK}")
+        );
+    }
+
     #[test]
     fn request_log_line_cache_field_values() {
         for (outcome, label) in [
@@ -1626,7 +1759,7 @@ mod tests {
             body: body.to_vec(),
         };
         for req in [
-            hand_built("POST", resolve_path(&did), None, br#"{"versionId": 0}"#),
+            hand_built("POST", resolve_path(&did), None, br#"{"versionId": "0"}"#),
             hand_built("GET", resolve_path(&did), Some("versionId=0"), b""),
         ] {
             assert!(!matches!(req.method, Method::Other(_)), "{:?}", req.method);
@@ -1823,7 +1956,7 @@ mod tests {
         let did = did_on(Network::Mainnet);
         let answers = Answers::default();
         let mut req = request("GET", &resolve_path(&did), None);
-        req.body = b"{\"versionId\": 2}".to_vec();
+        req.body = br#"{"versionId": "2"}"#.to_vec();
         let handled = handle_traced(&req, &answers);
         assert_eq!(handled.response.status, 200);
         assert_eq!(handled.cache, None);

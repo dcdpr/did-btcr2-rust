@@ -6,13 +6,13 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
 use did_btcr2::document::{ResolutionOptions, ResolutionResult};
 use did_btcr2::identifier::Did;
+use did_btcr2::options::{MinConf, VersionId, VersionTime};
 use did_btcr2_client::{
     Client, DEFAULT_REQUEST_BUDGET, Error, GatewayUrlError, IpfsGateway, UreqTransport,
     network_name,
@@ -102,9 +102,9 @@ pub enum CacheOutcome {
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct CacheKey {
     did: String,
-    version_id: Option<NonZeroU64>,
-    version_time: Option<DateTime<Utc>>,
-    min_conf: Option<NonZeroU32>,
+    version_id: Option<VersionId>,
+    version_time: Option<VersionTime>,
+    min_conf: Option<MinConf>,
 }
 
 struct Entry {
@@ -666,9 +666,9 @@ mod tests {
 
     // ---- the response cache ----
 
+    use std::num::NonZeroU64;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use chrono::Utc;
     use did_btcr2::document::{Document, DocumentMetadata, InitialDocument};
     use serde_json::Value;
 
@@ -752,23 +752,19 @@ mod tests {
 
     fn with_version_id(n: u64) -> ResolutionOptions {
         let mut options = ResolutionOptions::default();
-        options.version_id = Some(NonZeroU64::new(n).expect("non-zero"));
+        options.version_id = Some(VersionId::try_from(n).expect("a versionId"));
         options
     }
 
-    fn with_version_time(rfc3339: &str) -> ResolutionOptions {
+    fn with_version_time(text: &str) -> ResolutionOptions {
         let mut options = ResolutionOptions::default();
-        options.version_time = Some(
-            chrono::DateTime::parse_from_rfc3339(rfc3339)
-                .expect("a valid timestamp")
-                .with_timezone(&Utc),
-        );
+        options.version_time = Some(text.parse().expect("a versionTime"));
         options
     }
 
-    fn with_min_conf(n: u32) -> ResolutionOptions {
+    fn with_min_conf(n: u64) -> ResolutionOptions {
         let mut options = ResolutionOptions::default();
-        options.min_conf = Some(NonZeroU32::new(n).expect("non-zero"));
+        options.min_conf = Some(MinConf::try_from(n).expect("a minConf"));
         options
     }
 
@@ -943,7 +939,7 @@ mod tests {
     fn min_conf_absent_and_explicit_default_are_one_entry() {
         let default = ResolutionOptions::DEFAULT_MIN_CONF;
         let clock = ManualClock::new();
-        let seen: Arc<Mutex<Vec<Option<NonZeroU32>>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen: Arc<Mutex<Vec<Option<MinConf>>>> = Arc::new(Mutex::new(Vec::new()));
         let record = Arc::clone(&seen);
         let (inner, calls) = counting(move |did, opts| {
             record.lock().expect("seen lock").push(opts.min_conf);
@@ -988,11 +984,7 @@ mod tests {
         // Upstream received the options as the caller gave them.
         assert_eq!(
             *seen.lock().expect("seen lock"),
-            vec![
-                None,
-                Some(NonZeroU32::new(default.get() + 1).expect("non-zero")),
-                Some(default),
-            ]
+            vec![None, MinConf::new(default.get() + 1), Some(default),]
         );
     }
 
@@ -1181,13 +1173,13 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 3);
 
         // The strongest form of "never read": the GET entry is keyed on
-        // `versionId: 1`, and a POST naming exactly that still goes upstream.
+        // `versionId` 1, and a POST naming exactly that still goes upstream.
         let crate::Handled {
             response,
             cache: outcome,
             sidecar_updates,
         } = crate::handle_traced(
-            &post(&did, br#"{"sidecar": {"updates": []}, "versionId": 1}"#),
+            &post(&did, br#"{"sidecar": {"updates": []}, "versionId": "1"}"#),
             &resolver,
         );
         assert_eq!(response.status, 200, "{response:?}");
@@ -1251,22 +1243,27 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
+    /// `versionTime` keys an entry by its value: the same time shares one, and
+    /// a time one second later has its own.
     #[test]
-    fn version_time_key_is_the_utc_instant() {
+    fn equal_version_times_share_an_entry_and_different_seconds_do_not() {
         let clock = ManualClock::new();
         let (inner, calls) = ok_counting();
         let resolver = cache(inner, &clock);
         let did = did_on(Network::Mainnet);
 
-        resolver
-            .resolve(&did, with_version_time("2026-01-01T02:00:00+02:00"))
-            .expect("resolves");
-        resolver
-            .resolve(&did, with_version_time("2026-01-01T00:00:00Z"))
-            .expect("resolves");
-
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(resolver.len(), 1);
+        for (text, expected_calls) in [
+            ("2026-01-01T00:00:00Z", 1),
+            ("2026-01-01T00:00:00Z", 1),
+            ("2026-01-01T00:00:01Z", 2),
+            ("2026-01-01T00:00:00Z", 2),
+        ] {
+            resolver
+                .resolve(&did, with_version_time(text))
+                .expect("resolves");
+            assert_eq!(calls.load(Ordering::SeqCst), expected_calls, "{text}");
+        }
+        assert_eq!(resolver.len(), 2);
     }
 
     #[test]

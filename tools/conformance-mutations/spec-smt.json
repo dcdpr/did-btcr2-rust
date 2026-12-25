@@ -221,8 +221,8 @@
   "edits": [
    {
     "file": "src/resolver.rs",
-    "old": "match proof.verify(did) {",
-    "new": "match Ok::<Option<Sha256Hash>, SmtVerifyError>(proof.update_id().and_then(|bytes| Sha256Hash::try_from(bytes.to_vec()).ok())) {"
+    "old": "Ok(proof) => proof.verify(did).map_err(SmtCandidateFailure::Unverified),",
+    "new": "Ok(proof) => Ok(proof.update_id().and_then(|bytes| Sha256Hash::try_from(bytes.to_vec()).ok())),"
    }
   ]
  },
@@ -421,7 +421,7 @@
   "desc": "`SmtProof::from_json_value` accepts a padded or standard-alphabet `nonce` (did-btcr2/src/data-structures.md:306)",
   "tests": [
    "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-   "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options"
+   "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
   ],
   "edits": [
    {
@@ -443,6 +443,22 @@
     "file": "src/smt.rs",
     "old": "Some(decode_member(\"nonce\", text)?)",
     "new": "Some(decode_member(\"nonce\", text).map(|_| text.as_bytes().to_vec())?)"
+   }
+  ]
+ },
+ {
+  "row": "data-structures.md:smt-proof-nonce-base64url",
+  "label": "smt-at",
+  "desc": "`SmtProof::from_json_value` accepts non-zero pad bits in `nonce` (did-btcr2/src/data-structures.md:306)",
+  "tests": [
+   "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
+   "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
+  ],
+  "edits": [
+   {
+    "file": "src/smt.rs",
+    "old": "Some(text) => Some(decode_member(\"nonce\", text)?),",
+    "new": "Some(text) => Some(base64::Engine::decode(&base64::engine::GeneralPurpose::new(&base64::alphabet::URL_SAFE, base64::engine::GeneralPurposeConfig::new().with_encode_padding(false).with_decode_padding_mode(base64::engine::DecodePaddingMode::RequireNone).with_decode_allow_trailing_bits(true)), text).map_err(|_| SmtProofError::NotBase64url { name: \"nonce\".to_owned() })?),"
    }
   ]
  },
@@ -513,13 +529,29 @@
   "desc": "`SmtProof::from_json_value` accepts a padded or standard-alphabet `collapsed` (did-btcr2/src/data-structures.md:308)",
   "tests": [
    "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-   "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options"
+   "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
   ],
   "edits": [
    {
     "file": "src/smt.rs",
     "old": "let collapsed = decode_member(\"collapsed\", collapsed_text)?;",
     "new": "let collapsed = { use base64::Engine as _; let lenient = base64::engine::GeneralPurposeConfig::new().with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent); base64::engine::GeneralPurpose::new(&base64::alphabet::URL_SAFE, lenient).decode(collapsed_text).or_else(|_| base64::engine::GeneralPurpose::new(&base64::alphabet::STANDARD, lenient).decode(collapsed_text)) }.map_err(|_| SmtProofError::NotBase64url { name: \"collapsed\".to_owned() })?;"
+   }
+  ]
+ },
+ {
+  "row": "data-structures.md:smt-proof-collapsed-bitmap",
+  "label": "smt-au",
+  "desc": "`SmtProof::from_json_value` accepts non-zero pad bits in `collapsed` (did-btcr2/src/data-structures.md:308)",
+  "tests": [
+   "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
+   "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
+  ],
+  "edits": [
+   {
+    "file": "src/smt.rs",
+    "old": "let collapsed = decode_member(\"collapsed\", collapsed_text)?;",
+    "new": "let collapsed = base64::Engine::decode(&base64::engine::GeneralPurpose::new(&base64::alphabet::URL_SAFE, base64::engine::GeneralPurposeConfig::new().with_encode_padding(false).with_decode_padding_mode(base64::engine::DecodePaddingMode::RequireNone).with_decode_allow_trailing_bits(true)), collapsed_text).map_err(|_| SmtProofError::NotBase64url { name: \"collapsed\".to_owned() })?;"
    }
   ]
  },
@@ -544,7 +576,7 @@
   "desc": "`SmtProof::from_json_value` accepts a padded or standard-alphabet `hashes` entry (did-btcr2/src/data-structures.md:303, :309)",
   "tests": [
    "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-   "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options"
+   "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
   ],
   "edits": [
    {
@@ -570,12 +602,28 @@
   ]
  },
  {
+  "row": "data-structures.md:smt-proof-hashes-sibling-nodes",
+  "label": "smt-as",
+  "desc": "`SmtProof::from_json_value` accepts non-zero pad bits in a `hashes` entry (did-btcr2/src/data-structures.md:303, :309)",
+  "tests": [
+   "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
+   "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
+  ],
+  "edits": [
+   {
+    "file": "src/smt.rs",
+    "old": "decode_base64url(text).map_err(|_| SmtProofError::HashNotBase64url { index })?,",
+    "new": "base64::Engine::decode(&base64::engine::GeneralPurpose::new(&base64::alphabet::URL_SAFE, base64::engine::GeneralPurposeConfig::new().with_encode_padding(false).with_decode_padding_mode(base64::engine::DecodePaddingMode::RequireNone).with_decode_allow_trailing_bits(true)), text).map_err(|_| SmtProofError::HashNotBase64url { index })?,"
+   }
+  ]
+ },
+ {
   "row": "data-structures.md:smt-proof-hashes-base64url",
   "label": "smt-ao",
   "desc": "`SmtProof::from_json_value` accepts a padded or standard-alphabet `id` (did-btcr2/src/data-structures.md:303)",
   "tests": [
    "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-   "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options"
+   "resolver::tests::an_smt_proof_whose_id_does_not_decode_is_ignored"
   ],
   "edits": [
    {
@@ -590,7 +638,8 @@
   "label": "smt-ap",
   "desc": "`SmtProof::from_json_value` accepts a padded or standard-alphabet `updateId` (did-btcr2/src/data-structures.md:303)",
   "tests": [
-   "smt::tests::every_smt_proof_parse_fault_is_its_own_variant"
+   "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
+   "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
   ],
   "edits": [
    {
@@ -606,7 +655,7 @@
   "desc": "`SmtProof::from_json_value` accepts a padded or standard-alphabet `hashes` entry (did-btcr2/src/data-structures.md:303, :309)",
   "tests": [
    "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-   "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options"
+   "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
   ],
   "edits": [
    {
@@ -628,6 +677,38 @@
     "file": "src/smt.rs",
     "old": "decode_base64url(id_text)",
     "new": "decode_base64url(id_text).map(|_| id_text.as_bytes().to_vec())"
+   }
+  ]
+ },
+ {
+  "row": "data-structures.md:smt-proof-hashes-base64url",
+  "label": "smt-ar",
+  "desc": "`SmtProof::from_json_value` accepts non-zero pad bits in `updateId` (did-btcr2/src/data-structures.md:303)",
+  "tests": [
+   "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
+   "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
+  ],
+  "edits": [
+   {
+    "file": "src/smt.rs",
+    "old": "Some(text) => Some(decode_member(\"updateId\", text)?),",
+    "new": "Some(text) => Some(base64::Engine::decode(&base64::engine::GeneralPurpose::new(&base64::alphabet::URL_SAFE, base64::engine::GeneralPurposeConfig::new().with_encode_padding(false).with_decode_padding_mode(base64::engine::DecodePaddingMode::RequireNone).with_decode_allow_trailing_bits(true)), text).map_err(|_| SmtProofError::NotBase64url { name: \"updateId\".to_owned() })?),"
+   }
+  ]
+ },
+ {
+  "row": "data-structures.md:smt-proof-hashes-base64url",
+  "label": "smt-as",
+  "desc": "`SmtProof::from_json_value` accepts non-zero pad bits in a `hashes` entry (did-btcr2/src/data-structures.md:303, :309)",
+  "tests": [
+   "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
+   "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
+  ],
+  "edits": [
+   {
+    "file": "src/smt.rs",
+    "old": "decode_base64url(text).map_err(|_| SmtProofError::HashNotBase64url { index })?,",
+    "new": "base64::Engine::decode(&base64::engine::GeneralPurpose::new(&base64::alphabet::URL_SAFE, base64::engine::GeneralPurposeConfig::new().with_encode_padding(false).with_decode_padding_mode(base64::engine::DecodePaddingMode::RequireNone).with_decode_allow_trailing_bits(true)), text).map_err(|_| SmtProofError::HashNotBase64url { index })?,"
    }
   ]
  },
@@ -659,8 +740,8 @@
   "edits": [
    {
     "file": "src/resolver.rs",
-    "old": "Ok(Announced::Nothing) => continue,\n                    Err(_) => break,",
-    "new": "Ok(Announced::Nothing) => continue,\n                    Err(_) => (hash, false),"
+    "old": "Some(Ok(Announced::Nothing)) => continue,\n                Some(Err(_)) => break,",
+    "new": "Some(Ok(Announced::Nothing)) => continue,\n                Some(Err(_)) => signal.signal_bytes,"
    }
   ]
  },
@@ -672,7 +753,8 @@
    "resolver::tests::an_smt_root_whose_proofs_were_ignored_counts_them",
    "resolver::tests::an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof",
    "document::tests::a_proof_whose_id_has_non_zero_pad_bits_is_ignored_and_kept",
-   "smt::tests::a_pad_bit_id_is_reported_whatever_the_other_members_hold"
+   "smt::tests::a_pad_bit_id_is_reported_whatever_the_other_members_hold",
+   "resolver::tests::an_smt_proof_whose_id_does_not_decode_is_ignored"
   ],
   "edits": [
    {
@@ -685,23 +767,24 @@
  {
   "row": "resolve.md:ignore-smt-proof-with-non-zero-pad-bits",
   "label": "smt-w",
-  "desc": "`deserialize_smt_proofs` refuses the sidecar for an SMT Proof whose `id` has non-zero pad bits instead of ignoring the proof (did-btcr2/src/operations/resolve.md:82): the pad-bit error becomes a parse error (reachability)",
+  "desc": "`SmtProofEntry::from` keeps an SMT Proof whose `id` does not decode as a malformed proof under an empty `id` instead of ignoring it (did-btcr2/src/operations/resolve.md:82), so it is neither ignored nor counted (reachability)",
   "tests": [
    "document::tests::a_proof_whose_id_has_non_zero_pad_bits_is_ignored_and_kept",
-   "resolver::tests::an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof"
+   "resolver::tests::an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof",
+   "resolver::tests::an_smt_proof_whose_id_does_not_decode_is_ignored"
   ],
   "edits": [
    {
     "file": "src/document.rs",
-    "old": "Err(SmtProofError::IdNonZeroPadBits) => Ok(SmtProofEntry::Ignored(value)),",
-    "new": "Err(SmtProofError::IdNonZeroPadBits) => Err(serde::de::Error::custom(SmtProofError::IdNonZeroPadBits)),"
+    "old": "Err(_) => Self::Ignored(json),",
+    "new": "Err(_) => Self::Malformed { id: Vec::new(), json, error },"
    }
   ]
  },
  {
   "row": "resolve.md:ignore-smt-proof-with-non-zero-pad-bits",
   "label": "smt-af",
-  "desc": "`Resolver::with_options` drops the count of SMT Proofs ignored for non-zero pad bits, so MISSING_UPDATE_DATA no longer tells the caller which sidecar data went unused (did-btcr2/src/operations/resolve.md:64): the count is 0",
+  "desc": "`Resolver::with_options` drops the count of SMT Proofs ignored because their `id` does not decode, so MISSING_UPDATE_DATA no longer tells the caller which sidecar data went unused (did-btcr2/src/operations/resolve.md:64): the count is 0",
   "tests": [
    "resolver::tests::an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof"
   ],
@@ -716,15 +799,15 @@
  {
   "row": "resolve.md:ignore-smt-proof-with-non-zero-pad-bits",
   "label": "smt-aq",
-  "desc": "`deserialize_smt_proofs` ignores every SMT Proof as if its id had non-zero pad bits, so the driven SMT positives fail (reachability)",
+  "desc": "`SmtProofEntry::from` ignores every SMT Proof as if its `id` did not decode, so the driven SMT positives fail (reachability)",
   "tests": [
    "resolver::tests::op_vectors_resolve_matches_output"
   ],
   "edits": [
    {
     "file": "src/document.rs",
-    "old": "Ok(proof) => Ok(SmtProofEntry::Parsed(proof)),",
-    "new": "Ok(_) => Ok(SmtProofEntry::Ignored(value)),"
+    "old": "Ok(proof) => Self::Parsed(proof),",
+    "new": "Ok(_) => Self::Ignored(json),"
    }
   ]
  },
@@ -786,13 +869,8 @@
   "edits": [
    {
     "file": "src/document.rs",
-    "old": "let update_lookup_table = updates\n            .iter()\n            .map(|u| (u.json_document_hash(), u.clone()))",
-    "new": "let update_lookup_table = updates\n            .iter()\n            .map(|u| (UnsecuredUpdate::from(u).hash().expect(\"an unsigned update hashes\"), u.clone()))"
-   },
-   {
-    "file": "src/document.rs",
-    "old": "self.update_lookup_table = self\n            .updates\n            .iter()\n            .map(|u| (u.json_document_hash(), u.clone()))",
-    "new": "self.update_lookup_table = self\n            .updates\n            .iter()\n            .map(|u| (UnsecuredUpdate::from(u).hash().expect(\"an unsigned update hashes\"), u.clone()))"
+    "old": "        let Some(hash) = entry.json_document_hash() else {\n            continue;\n        };",
+    "new": "        let mut unsigned = entry.as_ref().clone();\n        if let Some(members) = unsigned.as_object_mut() {\n            members.remove(\"proof\");\n        }\n        let Ok(hash) = crate::jcs::hash(&unsigned) else {\n            continue;\n        };"
    }
   ]
  },
@@ -823,8 +901,8 @@
   "edits": [
    {
     "file": "src/resolver.rs",
-    "old": "for proof in candidates {",
-    "new": "for proof in candidates.iter().take(1) {"
+    "old": "for candidate in candidates {",
+    "new": "for candidate in candidates.iter().take(1) {"
    }
   ]
  },
@@ -839,8 +917,8 @@
   "edits": [
    {
     "file": "src/resolver.rs",
-    "old": "for proof in candidates {",
-    "new": "for proof in candidates.iter().rev().take(1) {"
+    "old": "for candidate in candidates {",
+    "new": "for candidate in candidates.iter().rev().take(1) {"
    }
   ]
  },
@@ -886,15 +964,15 @@
   "edits": [
    {
     "file": "src/resolver.rs",
-    "old": "Ok(Announced::Nothing) => continue,\n                    Err(_) => break,",
-    "new": "Ok(Announced::Nothing) => continue,\n                    Err(_) => continue,"
+    "old": "Some(Ok(Announced::Nothing)) => continue,\n                Some(Err(_)) => break,",
+    "new": "Some(Ok(Announced::Nothing)) => continue,\n                Some(Err(_)) => continue,"
    }
   ]
  },
  {
   "row": "note:smt-resolve",
   "label": "smt-ah",
-  "desc": "`first_content_round` treats the update an SMT Proof names as held, leaving it for a second content round though the sidecar alone decides it (did-btcr2/src/operations/resolve.md:179-181): `true` instead of the update table lookup",
+  "desc": "`first_content_round` treats the update an SMT Proof names as held, leaving it for a second content round though the sidecar alone decides it (did-btcr2/src/operations/resolve.md:179-181): the arm that leaves an update to the second round takes SMT signals too",
   "tests": [
    "resolver::tests::the_first_content_round_asks_for_an_update_an_smt_proof_names",
    "resolver::tests::a_missing_singleton_update_and_an_smt_named_update_share_the_first_content_round"
@@ -902,8 +980,8 @@
   "edits": [
    {
     "file": "src/resolver.rs",
-    "old": "self.update_lookup_table.contains_key(&smt_update_hash)",
-    "new": "true"
+    "old": "None if signal.beacon_type == BeaconType::Cas => continue,",
+    "new": "None if signal.beacon_type != BeaconType::Singleton => continue,"
    }
   ]
  }

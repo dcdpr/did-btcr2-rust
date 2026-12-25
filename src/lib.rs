@@ -102,6 +102,7 @@ pub mod identifier;
 pub mod json;
 pub mod key;
 pub mod limits;
+pub mod options;
 pub mod resolver;
 pub mod smt;
 pub mod verification;
@@ -127,7 +128,7 @@ mod test_vectors;
 pub mod test_support;
 
 // Re-exports of key components
-pub use aggregate::{CasAnnouncement, CasAnnouncementError};
+pub use aggregate::{CasAnnouncement, CasAnnouncementError, NoCanonicalForm};
 pub use beacon::{
     AnnounceError, BeaconInput, BeaconInputScheme, Prevout, Sig, Sighash, SignedBeaconTx,
     UnsignedBeaconTx,
@@ -136,5 +137,8 @@ pub use document::{
     Document, DocumentMetadata, ResolutionMetadata, ResolutionOptions, ResolutionResult,
 };
 pub use key::{KeyPair, PublicKey, SecretKey};
+pub use options::{
+    MinConf, MinConfError, VersionId, VersionIdError, VersionTime, VersionTimeError,
+};
 pub use smt::{SmtProof, SmtProofError, SmtVerifyError};
 pub use update::{PatchShapeError, UPDATE_CONTEXT, Update};

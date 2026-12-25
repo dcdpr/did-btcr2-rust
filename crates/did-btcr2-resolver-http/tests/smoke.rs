@@ -249,13 +249,13 @@ fn socket_round_trip_through_the_tiny_http_shell() {
     let body: serde_json::Value =
         serde_json::from_str(&resp.body_mut().read_to_string().expect("body")).expect("JSON");
     assert_eq!(body["didDocument"]["id"], VALID_DID);
-    // … a JSON body of options is read through the shell, number or digit
-    // string alike …
+    // … a JSON body of options is read through the shell, a number or a digit
+    // string …
     let resp = agent
         .post(format!("http://{addr}/1.0/identifiers/{VALID_DID}"))
         .header("Content-Type", "application/json")
-        .send(br#"{"versionId": 1}"#)
-        .expect("POST a JSON body");
+        .send(br#"{"minConf": 6}"#)
+        .expect("POST a JSON body with a number");
     assert_eq!(resp.status().as_u16(), 200);
     let resp = agent
         .post(format!("http://{addr}/1.0/identifiers/{VALID_DID}"))
@@ -308,7 +308,7 @@ fn socket_round_trip_through_the_tiny_http_shell() {
         .header("Accept", "application/did-resolution")
         .header("Content-Type", "application/json")
         .force_send_body()
-        .send(br#"{"versionId": 9}"#)
+        .send(br#"{"versionId": "9"}"#)
         .expect("GET with a body");
     assert_eq!(resp.status().as_u16(), 200);
     let body: serde_json::Value =
@@ -666,8 +666,8 @@ fn malformed_chunked_post_body_is_a_bodiless_400_and_the_worker_keeps_serving() 
          Transfer-Encoding: chunked\r\n\
          Connection: close\r\n\
          \r\n\
-         10\r\n\
-         {{\"versionId\": 1}}\r\n\
+         12\r\n\
+         {{\"versionId\": \"1\"}}\r\n\
          0\r\n\
          \r\n"
     );

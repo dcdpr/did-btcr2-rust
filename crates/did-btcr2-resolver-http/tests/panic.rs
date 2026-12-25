@@ -31,6 +31,9 @@ const ABORT_LINE: &str =
 /// A regtest key-based DID; the scripted resolver never touches a network.
 const VALID_DID: &str = "did:btcr2:k1qgpakaw4lwemekywf0lyth9hf6j8r2td7gqtrs4aztqfky50jnx7s8gfapup6";
 
+/// The end of the panicking request's query, far past what a log line keeps.
+const QUERY_TAIL: &str = "noCache=false";
+
 /// The initial document of a key-based DID as a resolution result, with the
 /// core's `contentType` and a version-1 metadata triple.
 fn ok_result(did: &Did) -> ResolutionResult {
@@ -142,8 +145,11 @@ fn a_handler_panic_is_answered_and_does_not_abort() {
             .into();
         let url = format!("http://{addr}/1.0/identifiers/{VALID_DID}");
 
+        // Empty pairs are skipped, so this long query is a valid one and the
+        // request reaches the resolver.
+        let long_query = format!("{url}?{}{QUERY_TAIL}", "&".repeat(5000));
         let mut resp = agent
-            .get(&url)
+            .get(&long_query)
             .header("Accept", "application/did-resolution")
             .call()
             .expect("the panicking request is still answered");
@@ -181,9 +187,17 @@ fn a_handler_panic_is_answered_and_does_not_abort() {
         "the child serves both requests and exits cleanly ({:?}); stderr:\n{stderr}",
         output.status
     );
+    let panic_line = stderr
+        .lines()
+        .find(|line| line.contains("handler panicked on"))
+        .unwrap_or_else(|| panic!("the worker caught the handler's panic; stderr:\n{stderr}"));
     assert!(
-        stderr.contains("handler panicked on"),
-        "the worker caught the handler's panic; stderr:\n{stderr}"
+        panic_line.contains(VALID_DID) && panic_line.len() < 1200,
+        "the panic line names the target, cut; the line:\n{panic_line}"
+    );
+    assert!(
+        !stderr.contains(QUERY_TAIL),
+        "no line has the end of the long query; stderr:\n{stderr}"
     );
     assert!(
         !stderr.contains(ABORT_LINE),

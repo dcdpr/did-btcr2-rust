@@ -2,7 +2,8 @@
 //! operations.
 
 use crate::identifier::{Did, Sha256Hash};
-use crate::smt::SmtVerifyError;
+use crate::limits;
+use crate::smt::SmtCandidateFailure;
 use serde_json::{Value, json};
 
 /// The namespace of the error codes DID Resolution defines.
@@ -387,13 +388,15 @@ impl Btcr2Error {
 
     /// The own detail followed by `": "` and each source's `Display` down
     /// the chain: the wire `detail`, and the text an adapter that can only
-    /// carry a message reports.
+    /// carry a message reports. Each source's text is cut to
+    /// [`limits::SHOWN_CAUSE_CHARS`] characters: it can quote the input. The
+    /// source itself is unchanged.
     pub(crate) fn rendered_detail(&self) -> String {
         let mut detail = self.detail.clone();
         let mut next = std::error::Error::source(self);
         while let Some(err) = next {
             detail.push_str(": ");
-            detail.push_str(&err.to_string());
+            detail.push_str(&limits::shown(&err.to_string(), limits::SHOWN_CAUSE_CHARS));
             next = err.source();
         }
         detail
@@ -401,7 +404,9 @@ impl Btcr2Error {
 
     /// The W3C DID Resolution problem-details object for this error: the
     /// code's `type` URI and `title`, and as `detail` the own detail followed
-    /// by the cause chain, each cause after `": "`.
+    /// by the cause chain, each cause after `": "`. A cause longer than 512
+    /// characters is cut, marked with `…`;
+    /// [`source()`](std::error::Error::source) has all of it.
     pub fn problem_details(&self) -> Value {
         json!({
             "type": self.code.type_uri(),
@@ -438,11 +443,15 @@ impl Btcr2Error {
     }
 
     /// A `METHOD_NOT_SUPPORTED` error for a DID whose method is `method`;
-    /// the detail is ``DID method `<method>` is not supported``.
+    /// the detail is ``DID method `<method>` is not supported``, with a name
+    /// longer than 128 characters cut and marked with `…`.
     pub fn method_not_supported(method: &str) -> Self {
         Self::new(
             ErrorCode::MethodNotSupported,
-            format!("DID method `{method}` is not supported"),
+            format!(
+                "DID method `{}` is not supported",
+                limits::shown(method, limits::SHOWN_TEXT_CHARS)
+            ),
         )
     }
 
@@ -508,8 +517,8 @@ impl Btcr2Error {
     /// `smt_root` has no SMT Proof in the sidecar
     /// (did-btcr2/src/operations/resolve.md:179). The detail is `smt_root=`,
     /// the lowercase hex of the root, and the reason. When the sidecar held
-    /// proofs ignored because their `id` has non-zero pad bits
-    /// (resolve.md:82) it counts them, since one may have been meant for this
+    /// proofs ignored because their `id` does not decode
+    /// (resolve.md:80-82) it counts them, since one may have been meant for this
     /// root (resolve.md:64 lets a resolver say which sidecar data went
     /// unused).
     pub(crate) fn missing_smt_proof(smt_root: Sha256Hash, ignored: usize) -> Self {
@@ -517,10 +526,10 @@ impl Btcr2Error {
         let detail = match ignored {
             0 => format!("smt_root={root}: no SMT Proof in the sidecar has this id"),
             1 => format!(
-                "smt_root={root}: no SMT Proof in the sidecar has this id; 1 proof in the sidecar was ignored because its id has non-zero pad bits"
+                "smt_root={root}: no SMT Proof in the sidecar has this id; 1 proof in the sidecar was ignored because its id does not decode"
             ),
             n => format!(
-                "smt_root={root}: no SMT Proof in the sidecar has this id; {n} proofs in the sidecar were ignored because their id has non-zero pad bits"
+                "smt_root={root}: no SMT Proof in the sidecar has this id; {n} proofs in the sidecar were ignored because their id does not decode"
             ),
         };
         Self::new(ErrorCode::MissingUpdateData, detail)
@@ -528,13 +537,14 @@ impl Btcr2Error {
 
     /// An `INVALID_SIGNAL_DATA` error for an SMT Beacon Signal none of whose
     /// `candidates` SMT Proofs under `smt_root` verifies for `did`
-    /// (did-btcr2/src/operations/resolve.md:181), with the first candidate's
-    /// failure as the cause.
+    /// (did-btcr2/src/operations/resolve.md:181). The cause is the first
+    /// candidate's failure itself: the `SmtVerifyError` of a proof that does
+    /// not verify, or the `SmtProofError` of a malformed one.
     pub(crate) fn unverified_smt_proof(
         smt_root: Sha256Hash,
         did: &Did,
         candidates: usize,
-        first_failure: SmtVerifyError,
+        first_failure: SmtCandidateFailure,
     ) -> Self {
         let root = hex::encode(smt_root.as_bytes());
         let did = did.encode();
@@ -545,7 +555,11 @@ impl Btcr2Error {
                 "smt_root={root}: none of the {candidates} SMT Proofs for this root verifies for {did}; the first fails"
             )
         };
-        Self::invalid_signal_data(detail).with_source(first_failure)
+        let error = Self::invalid_signal_data(detail);
+        match first_failure {
+            SmtCandidateFailure::Malformed(cause) => error.with_source(cause),
+            SmtCandidateFailure::Unverified(cause) => error.with_source(cause),
+        }
     }
 
     /// An `INVALID_SIGNAL_DATA` error for an SMT Beacon Signal whose SMT
@@ -690,6 +704,7 @@ pub(crate) fn assert_keeps_cause<C: std::error::Error + 'static>(err: &Btcr2Erro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::smt::{SmtProofError, SmtVerifyError};
 
     /// The constructor of every code that takes a detail string, with the
     /// code it builds and that code's wire `type` URI and `title`, as
@@ -887,6 +902,40 @@ mod tests {
         assert_eq!(covered.len(), ErrorCode::ALL.len());
     }
 
+    /// A cause that quotes the input is cut in the wire detail, and the typed
+    /// source still has all of it: here serde_json's refusal of a JSON Patch
+    /// operation whose `op` is 5000 characters long.
+    #[test]
+    fn a_long_cause_is_cut_and_keeps_its_typed_source() {
+        let long = "o".repeat(5000);
+        let refused =
+            serde_json::from_value::<json_patch::Patch>(json!([{ "op": long, "path": "/a" }]))
+                .expect_err("no such operation");
+        let whole = refused.to_string();
+        assert!(whole.contains(&long), "serde_json quotes the operation");
+
+        let err = Btcr2Error::invalid_did_update("the update is invalid")
+            .with_source(crate::update::Error::Json(refused));
+        let first: String = whole.chars().take(limits::SHOWN_CAUSE_CHARS).collect();
+        assert_eq!(
+            err.problem_details()["detail"],
+            format!("the update is invalid: the update's JSON is malformed: {first}…")
+        );
+        let source = crate::update::update_cause(&err);
+        let crate::update::Error::Json(json) = source else {
+            panic!("the source is serde_json's refusal: {source:?}");
+        };
+        assert_eq!(json.to_string(), whole);
+    }
+
+    /// A cause of exactly the limit is shown whole.
+    #[test]
+    fn a_cause_of_exactly_the_limit_is_not_cut() {
+        let text = "c".repeat(limits::SHOWN_CAUSE_CHARS);
+        let err = Btcr2Error::internal_error("d").with_source(std::io::Error::other(text.clone()));
+        assert_eq!(err.rendered_detail(), format!("d: {text}"));
+    }
+
     /// The duplicate-mismatch constructor is `LATE_PUBLISHING`, naming both
     /// hashes in its detail.
     #[test]
@@ -925,8 +974,8 @@ mod tests {
 
     /// An SMT root with no proof is `MISSING_UPDATE_DATA`
     /// (did-btcr2/src/operations/resolve.md:179), its detail naming the root
-    /// and, when there were any, counting the proofs ignored for non-zero pad
-    /// bits in their `id` (resolve.md:82), in the singular for one.
+    /// and, when there were any, counting the proofs ignored because their
+    /// `id` does not decode (resolve.md:80-82), in the singular for one.
     #[test]
     fn missing_smt_proof_names_the_root_and_counts_ignored_proofs() {
         let root = Sha256Hash::from([0xab; 32]);
@@ -944,7 +993,7 @@ mod tests {
         assert_eq!(
             one.detail(),
             format!(
-                "smt_root={hex}: no SMT Proof in the sidecar has this id; 1 proof in the sidecar was ignored because its id has non-zero pad bits"
+                "smt_root={hex}: no SMT Proof in the sidecar has this id; 1 proof in the sidecar was ignored because its id does not decode"
             )
         );
 
@@ -953,7 +1002,7 @@ mod tests {
         assert_eq!(
             two.detail(),
             format!(
-                "smt_root={hex}: no SMT Proof in the sidecar has this id; 2 proofs in the sidecar were ignored because their id has non-zero pad bits"
+                "smt_root={hex}: no SMT Proof in the sidecar has this id; 2 proofs in the sidecar were ignored because their id does not decode"
             )
         );
     }
@@ -968,7 +1017,12 @@ mod tests {
         let hex = "ab".repeat(32);
         let did = smt_test_did();
 
-        let one = Btcr2Error::unverified_smt_proof(root, &did, 1, SmtVerifyError::RootMismatch);
+        let one = Btcr2Error::unverified_smt_proof(
+            root,
+            &did,
+            1,
+            SmtCandidateFailure::Unverified(SmtVerifyError::RootMismatch),
+        );
         assert_eq!(one.code(), ErrorCode::InvalidSignalData);
         assert_eq!(
             one.detail(),
@@ -993,7 +1047,7 @@ mod tests {
             root,
             &did,
             3,
-            SmtVerifyError::UpdateIdLength { len: 31 },
+            SmtCandidateFailure::Unverified(SmtVerifyError::UpdateIdLength { len: 31 }),
         );
         assert_eq!(three.code(), ErrorCode::InvalidSignalData);
         assert_eq!(
@@ -1013,6 +1067,19 @@ mod tests {
         assert_eq!(
             assert_keeps_cause::<SmtVerifyError>(&three),
             &SmtVerifyError::UpdateIdLength { len: 31 }
+        );
+
+        let malformed = Btcr2Error::unverified_smt_proof(
+            root,
+            &did,
+            1,
+            SmtCandidateFailure::Malformed(SmtProofError::HashesNotAnArray),
+        );
+        assert_eq!(malformed.code(), ErrorCode::InvalidSignalData);
+        assert_eq!(malformed.detail(), one.detail());
+        assert_eq!(
+            assert_keeps_cause::<SmtProofError>(&malformed),
+            &SmtProofError::HashesNotAnArray
         );
     }
 
@@ -1692,12 +1759,13 @@ mod tests {
     /// also catches a variant that lost its explicit message.
     #[test]
     fn error_messages_follow_the_rust_convention() {
-        use crate::aggregate::CasAnnouncementError;
+        use crate::aggregate::{CasAnnouncementError, NoCanonicalForm};
         use crate::beacon::AnnounceError;
         use crate::cid::CidError;
         use crate::json::MemberNameError;
         use crate::json_tools::{ExpectedType, JsonError};
         use crate::limits::LimitBreach;
+        use crate::options::{MinConfError, VersionIdError, VersionTimeError};
         use crate::resolver::{DriverError, EsploraUrlError, esplora_base_url};
         use crate::update::PatchShapeError;
         use esploda::bitcoin::hashes::Hash as _;
@@ -1849,6 +1917,9 @@ mod tests {
                 name: "k".into(),
                 len: 31,
             },
+            CasAnnouncementError::NotIJson(NoCanonicalForm::from(crate::jcs::Error::NotFinite(
+                number(),
+            ))),
         ];
         let limits = [
             LimitBreach::Size { limit: 1 },
@@ -1860,6 +1931,13 @@ mod tests {
             CidError::Codec { found: 0x70 },
             CidError::Multihash { found: 0x13 },
             CidError::DigestLength { found: 0x40 },
+        ];
+        let version_id = [VersionIdError::Form, VersionIdError::OutOfRange];
+        let min_conf = [MinConfError::Form, MinConfError::OutOfRange];
+        let version_time = [
+            VersionTimeError::Form,
+            VersionTimeError::NoSuchTime,
+            VersionTimeError::OutOfRange,
         ];
         let esplora_url: Vec<EsploraUrlError> = [
             "http://h/a b",
@@ -1896,6 +1974,9 @@ mod tests {
             .chain(std::iter::once(json_syntax.to_string()))
             .chain(limits.iter().map(ToString::to_string))
             .chain(cid.iter().map(ToString::to_string))
+            .chain(version_id.iter().map(ToString::to_string))
+            .chain(min_conf.iter().map(ToString::to_string))
+            .chain(version_time.iter().map(ToString::to_string))
             .chain(cas_announcement.iter().map(ToString::to_string))
             .chain(esplora_url.iter().map(ToString::to_string))
             .chain(std::iter::once(uri_error.to_string()))

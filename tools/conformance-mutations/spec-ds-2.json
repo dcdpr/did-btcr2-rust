@@ -199,14 +199,328 @@
   ]
  },
  {
+  "row": "data-structures.md:version-id-lexical-form",
+  "label": "a",
+  "desc": "`src/options.rs` `has_integer_form`: a leading zero is accepted (`007`)",
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "    !text.is_empty() && !text.starts_with('0') && text.bytes()",
+    "new": "    !text.is_empty() && text.bytes()"
+   }
+  ],
+  "tests": [
+   "options::tests::version_id_follows_its_lexical_rule"
+  ]
+ },
+ {
+  "row": "data-structures.md:version-id-lexical-form",
+  "label": "b",
+  "desc": "`src/options.rs` `in_integer_range`: only `u64::MAX` is refused as too large, so 2^53 is accepted",
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "    if value > MAX_OPTION_INTEGER {",
+    "new": "    if value > MAX_OPTION_INTEGER && value == u64::MAX {"
+   }
+  ],
+  "tests": [
+   "options::tests::version_id_follows_its_lexical_rule"
+  ]
+ },
+ {
+  "row": "data-structures.md:version-id-lexical-form",
+  "label": "c",
+  "desc": "`src/options.rs` `has_integer_form`: a leading `+` is accepted (`+1`)",
+  "tests": [
+   "options::tests::version_id_follows_its_lexical_rule"
+  ],
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "    !text.is_empty() && !text.starts_with('0') && text.bytes()",
+    "new": "    let text = text.strip_prefix('+').unwrap_or(text);\n    !text.is_empty() && !text.starts_with('0') && text.bytes()"
+   }
+  ]
+ },
+ {
+  "row": "data-structures.md:version-id-lexical-form",
+  "label": "d",
+  "desc": "`src/options.rs` `has_integer_form` and `integer_value`: a space before or after the digits is accepted (` 1`)",
+  "tests": [
+   "options::tests::version_id_follows_its_lexical_rule"
+  ],
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "    !text.is_empty() && !text.starts_with('0') && text.bytes()",
+    "new": "    let text = text.trim();\n    !text.is_empty() && !text.starts_with('0') && text.bytes()"
+   },
+   {
+    "file": "src/options.rs",
+    "old": "    text.parse().ok().and_then(in_integer_range)",
+    "new": "    text.trim().parse().ok().and_then(in_integer_range)"
+   }
+  ]
+ },
+ {
+  "row": "data-structures.md:version-time-lexical-form",
+  "label": "a",
+  "desc": "`src/options.rs` `VersionTime::from_str`: second 60 is accepted and read as 59",
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "                    number(&bytes[17..19]),",
+    "new": "                    number(&bytes[17..19]).min(59),"
+   }
+  ],
+  "tests": [
+   "options::tests::version_time_has_one_form"
+  ]
+ },
+ {
+  "row": "data-structures.md:version-time-lexical-form",
+  "label": "b",
+  "desc": "`src/options.rs` `VersionTime::from_str`: a trailing `+00:00` is accepted as `Z`",
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "        const SHAPE: &[u8; 20] = b\"dddd-dd-ddTdd:dd:ddZ\";\n",
+    "new": "        let text = text.replace(\"+00:00\", \"Z\");\n        const SHAPE: &[u8; 20] = b\"dddd-dd-ddTdd:dd:ddZ\";\n"
+   }
+  ],
+  "tests": [
+   "options::tests::version_time_has_one_form"
+  ]
+ },
+ {
+  "row": "data-structures.md:version-time-lexical-form",
+  "label": "c",
+  "desc": "`src/options.rs` `VersionTime::from_str`: a fraction of a second is accepted and dropped",
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "        const SHAPE: &[u8; 20] = b\"dddd-dd-ddTdd:dd:ddZ\";\n",
+    "new": "        let text = match text.split_once('.') {\n            Some((whole, _)) => format!(\"{whole}Z\"),\n            None => text.to_string(),\n        };\n        const SHAPE: &[u8; 20] = b\"dddd-dd-ddTdd:dd:ddZ\";\n"
+   }
+  ],
+  "tests": [
+   "options::tests::version_time_has_one_form"
+  ]
+ },
+ {
+  "row": "data-structures.md:version-time-lexical-form",
+  "label": "d",
+  "desc": "`src/options.rs` `VersionTime::from_str`: a day its month does not have is accepted and read as the 28th",
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "        let time = NaiveDate::from_ymd_opt(year, number(&bytes[5..7]), number(&bytes[8..10]))\n",
+    "new": "        let time = NaiveDate::from_ymd_opt(year, number(&bytes[5..7]), number(&bytes[8..10]))\n            .or_else(|| NaiveDate::from_ymd_opt(year, number(&bytes[5..7]), 28))\n"
+   }
+  ],
+  "tests": [
+   "options::tests::version_time_has_one_form"
+  ]
+ },
+ {
+  "row": "data-structures.md:version-time-lexical-form",
+  "label": "e",
+  "desc": "`src/options.rs` `VersionTime::from_str`: a lowercase `t` or `z` is accepted",
+  "tests": [
+   "options::tests::version_time_has_one_form"
+  ],
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "            literal => byte == literal,",
+    "new": "            literal => byte.eq_ignore_ascii_case(literal),"
+   }
+  ]
+ },
+ {
+  "row": "data-structures.md:version-time-lexical-form",
+  "label": "f",
+  "desc": "`src/options.rs` `VersionTime::from_str`: a space is accepted in place of `T`",
+  "tests": [
+   "options::tests::version_time_has_one_form"
+  ],
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "            literal => byte == literal,",
+    "new": "            b'T' => matches!(byte, b'T' | b' '),\n            literal => byte == literal,"
+   }
+  ]
+ },
+ {
+  "row": "data-structures.md:version-time-lexical-form",
+  "label": "g",
+  "desc": "`src/options.rs` `VersionTime::from_str`: a missing `Z` is accepted",
+  "tests": [
+   "options::tests::version_time_has_one_form"
+  ],
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "        const SHAPE: &[u8; 20] = b\"dddd-dd-ddTdd:dd:ddZ\";\n",
+    "new": "        let text = format!(\"{}Z\", text.strip_suffix('Z').unwrap_or(text));\n        const SHAPE: &[u8; 20] = b\"dddd-dd-ddTdd:dd:ddZ\";\n"
+   }
+  ]
+ },
+ {
+  "row": "data-structures.md:version-time-lexical-form",
+  "label": "h",
+  "desc": "`src/options.rs` `VersionTime::from_str`: hour 24 is accepted and read as hour 0",
+  "tests": [
+   "options::tests::version_time_has_one_form"
+  ],
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "                    number(&bytes[11..13]),",
+    "new": "                    number(&bytes[11..13]) % 24,"
+   }
+  ]
+ },
+ {
+  "row": "data-structures.md:min-conf-lexical-form",
+  "label": "a",
+  "desc": "`src/options.rs` `MinConf::from_json_value`: a JSON number written `6.0` is refused",
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "                if double.fract() == 0.0 {",
+    "new": "                if double.fract() == 0.0 && false {"
+   }
+  ],
+  "tests": [
+   "options::tests::min_conf_follows_its_lexical_rule",
+   "options::tests::min_conf_json_number_needs_an_integer_value"
+  ]
+ },
+ {
+  "row": "data-structures.md:min-conf-lexical-form",
+  "label": "b",
+  "desc": "`src/options.rs` `has_integer_form`: a leading zero is accepted (`007`)",
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "    !text.is_empty() && !text.starts_with('0') && text.bytes()",
+    "new": "    !text.is_empty() && text.bytes()"
+   }
+  ],
+  "tests": [
+   "options::tests::min_conf_follows_its_lexical_rule",
+   "options::tests::min_conf_json_number_needs_an_integer_value"
+  ]
+ },
+ {
+  "row": "data-structures.md:min-conf-lexical-form",
+  "label": "c",
+  "desc": "`src/options.rs` `in_integer_range`: only `u64::MAX` is refused as too large, so 2^53 is accepted",
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "    if value > MAX_OPTION_INTEGER {",
+    "new": "    if value > MAX_OPTION_INTEGER && value == u64::MAX {"
+   }
+  ],
+  "tests": [
+   "options::tests::min_conf_follows_its_lexical_rule",
+   "options::tests::min_conf_json_number_needs_an_integer_value"
+  ]
+ },
+ {
+  "row": "data-structures.md:min-conf-lexical-form",
+  "label": "d",
+  "desc": "`src/options.rs` `MinConf::from_json_value`: a JSON number with a fraction is accepted and truncated",
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "                if double.fract() == 0.0 {",
+    "new": "                if double.fract() == 0.0 || true {"
+   }
+  ],
+  "tests": [
+   "options::tests::min_conf_follows_its_lexical_rule",
+   "options::tests::min_conf_json_number_needs_an_integer_value"
+  ]
+ },
+ {
+  "row": "data-structures.md:min-conf-lexical-form",
+  "label": "e",
+  "desc": "`src/options.rs` `has_integer_form`: a leading `+` is accepted (`+1`)",
+  "tests": [
+   "options::tests::min_conf_follows_its_lexical_rule"
+  ],
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "    !text.is_empty() && !text.starts_with('0') && text.bytes()",
+    "new": "    let text = text.strip_prefix('+').unwrap_or(text);\n    !text.is_empty() && !text.starts_with('0') && text.bytes()"
+   }
+  ]
+ },
+ {
+  "row": "data-structures.md:min-conf-lexical-form",
+  "label": "f",
+  "desc": "`src/options.rs` `has_integer_form` and `integer_value`: a space before or after the digits is accepted (` 1`)",
+  "tests": [
+   "options::tests::min_conf_follows_its_lexical_rule"
+  ],
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "    !text.is_empty() && !text.starts_with('0') && text.bytes()",
+    "new": "    let text = text.trim();\n    !text.is_empty() && !text.starts_with('0') && text.bytes()"
+   },
+   {
+    "file": "src/options.rs",
+    "old": "    text.parse().ok().and_then(in_integer_range)",
+    "new": "    text.trim().parse().ok().and_then(in_integer_range)"
+   }
+  ]
+ },
+ {
+  "row": "data-structures.md:min-conf-lexical-form",
+  "label": "g",
+  "desc": "`src/options.rs` `MinConf::from_json_value`: a JSON value that is neither a string nor a number is accepted as 1",
+  "tests": [
+   "options::tests::min_conf_json_number_needs_an_integer_value"
+  ],
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "            _ => return Err(MinConfError::Form),",
+    "new": "            _ => return Ok(Self(NonZeroU64::MIN)),"
+   }
+  ]
+ },
+ {
+  "row": "data-structures.md:min-conf-lexical-form",
+  "label": "h",
+  "desc": "`src/options.rs` `MinConf::from_json_value`: the JSON number `0` is accepted as 1",
+  "tests": [
+   "options::tests::min_conf_json_number_needs_an_integer_value"
+  ],
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "            return Self::try_from(integer);",
+    "new": "            return Self::try_from(integer.max(1));"
+   }
+  ]
+ },
+ {
   "row": "data-structures.md:sidecar-object-shape",
   "label": "a",
-  "desc": "`src/document.rs` `SidecarData::deserialize`: the wire type is read by its derived `Deserialize`, which also reads the members positionally from a JSON array",
+  "desc": "`src/document.rs` `SidecarData::deserialize`: a sidecar that is not a JSON object reads as an empty one",
   "edits": [
    {
     "file": "src/document.rs",
-    "old": "        let wire = deserializer.deserialize_map(ObjectOnly)?;",
-    "new": "        let _ = ObjectOnly;\n        let wire = SidecarDataWire::deserialize(deserializer)?;"
+    "old": "        deserializer.deserialize_map(SidecarVisitor)",
+    "new": "        match Value::deserialize(deserializer)? {\n            value @ Value::Object(_) => value\n                .deserialize_map(SidecarVisitor)\n                .map_err(serde::de::Error::custom),\n            _ => Ok(SidecarData::default()),\n        }"
    }
   ],
   "tests": [
@@ -216,46 +530,61 @@
  {
   "row": "data-structures.md:sidecar-object-shape",
   "label": "b",
-  "desc": "`src/document.rs` `deserialize_updates`: an `updates` member that is not an array reads as no updates",
+  "desc": "`src/document.rs` `SidecarData::deserialize`: an `updates` member that is not an array reads as absent",
   "edits": [
    {
     "file": "src/document.rs",
-    "old": "    let raw: Vec<Value> = Vec::deserialize(deserializer)?;",
-    "new": "    let raw: Vec<Value> = Value::deserialize(deserializer)?\n        .as_array()\n        .cloned()\n        .unwrap_or_default();"
+    "old": "                let updates = take_array_member(&mut members, \"updates\")?;",
+    "new": "                let updates = members.remove(\"updates\").and_then(|v| v.as_array().cloned());"
    }
   ],
   "tests": [
-   "document::tests::sidecar_update_refusal_keeps_its_reason"
+   "document::tests::a_sidecar_array_member_must_be_an_array"
   ]
  },
  {
   "row": "data-structures.md:sidecar-object-shape",
   "label": "c",
-  "desc": "`src/document.rs` `deserialize_cas_updates`: a `casUpdates` member that is not an array reads as absent",
+  "desc": "`src/document.rs` `SidecarData::deserialize`: a `casUpdates` member that is not an array reads as absent",
   "edits": [
    {
     "file": "src/document.rs",
-    "old": "    let raw: Option<Vec<Value>> = Option::deserialize(deserializer)?;\n    raw.map(|entries| {\n        entries\n            .into_iter()\n            .enumerate()\n            .map(|(index, value)| {\n                CasAnnouncement",
-    "new": "    let raw: Option<Vec<Value>> =\n        Option::<Value>::deserialize(deserializer)?.and_then(|v| v.as_array().cloned());\n    raw.map(|entries| {\n        entries\n            .into_iter()\n            .enumerate()\n            .map(|(index, value)| {\n                CasAnnouncement"
+    "old": "                let cas_updates = take_array_member(&mut members, \"casUpdates\")?;",
+    "new": "                let cas_updates = members.remove(\"casUpdates\").and_then(|v| v.as_array().cloned());"
    }
   ],
   "tests": [
-   "document::tests::every_cas_updates_fault_refuses_the_sidecar_as_invalid_options"
+   "document::tests::a_sidecar_array_member_must_be_an_array"
   ]
  },
  {
   "row": "data-structures.md:sidecar-object-shape",
   "label": "d",
-  "desc": "`src/document.rs` `deserialize_smt_proofs`: an `smtProofs` member that is not an array reads as absent",
+  "desc": "`src/document.rs` `SidecarData::deserialize`: an `smtProofs` member that is not an array reads as absent",
   "edits": [
    {
     "file": "src/document.rs",
-    "old": "    let raw: Option<Vec<Value>> = Option::deserialize(deserializer)?;\n    raw.map(|entries| {\n        entries\n            .into_iter()\n            .enumerate()\n            .map(\n                |(index, value)| match SmtProof",
-    "new": "    let raw: Option<Vec<Value>> =\n        Option::<Value>::deserialize(deserializer)?.and_then(|v| v.as_array().cloned());\n    raw.map(|entries| {\n        entries\n            .into_iter()\n            .enumerate()\n            .map(\n                |(index, value)| match SmtProof"
+    "old": "                let smt_proofs = take_array_member(&mut members, \"smtProofs\")?;",
+    "new": "                let smt_proofs = members.remove(\"smtProofs\").and_then(|v| v.as_array().cloned());"
    }
   ],
   "tests": [
-   "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options"
+   "document::tests::a_sidecar_array_member_must_be_an_array"
+  ]
+ },
+ {
+  "row": "data-structures.md:sidecar-object-shape",
+  "label": "e",
+  "desc": "`src/document.rs` `SidecarData::deserialize`: a `null` member reads as absent",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "                    if value.is_null() {",
+    "new": "                    if value.is_null() {\n                        continue;\n                    }\n                    if false {"
+   }
+  ],
+  "tests": [
+   "document::tests::a_null_sidecar_member_is_invalid_options"
   ]
  }
 ]

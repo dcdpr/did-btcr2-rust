@@ -1,7 +1,7 @@
 #![warn(clippy::unwrap_used)]
 //! Panic-sweep policy: test code is exempted via clippy.toml.
 
-use crate::aggregate::CasAnnouncement;
+use crate::aggregate::{CasAnnouncement, CasAnnouncementError, CasUpdatesEntry};
 use crate::beacon::{BeaconSpend, BeaconType};
 use crate::canonical_hash::CanonicalHash as _;
 use crate::document::{
@@ -9,13 +9,14 @@ use crate::document::{
 };
 use crate::error::Btcr2Error;
 use crate::identifier::Did;
+use crate::identifier::Sha256Hash;
 use crate::limits::{
-    LimitBreach, MAX_ANNOUNCEMENT_BYTES, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_DEPTH,
+    self, LimitBreach, MAX_ANNOUNCEMENT_BYTES, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_DEPTH,
     UPDATE_TEXT_EXTRA_DEPTH, text_depth_breach,
 };
-use crate::smt::{SmtProof, SmtVerifyError};
-use crate::update::UnsecuredUpdate;
-use crate::{identifier::Sha256Hash, update::Update};
+use crate::options::{MinConf, VersionId, VersionTime};
+use crate::smt::{SmtCandidateFailure, SmtProof, SmtProofError};
+use crate::update::{AnnouncedUpdate, UnsecuredUpdate, UpdateEntry, refused_when_announced};
 use chrono::{DateTime, Utc};
 use esploda::bitcoin::address::Address;
 use esploda::bitcoin::hashes::Hash as _;
@@ -23,7 +24,7 @@ use esploda::bitcoin::{BlockHash, Txid};
 use esploda::esplora::{Status, Transaction};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU64;
 
 /// Most beacons this resolver scans for one DID document. The specification
 /// lets a DID declare any number of beacons (did-btcr2/src/beacons.md:12),
@@ -205,19 +206,28 @@ pub struct Resolver<T = ()> {
     update_hash_history: Vec<Sha256Hash>,
     /// Spec-form sidecar lookup, keyed by JSON Document Hash.
     /// Replaces the old txid-keyed `signals_metadata` HashMap. The hot path is
-    /// `update_lookup_table.get(&signal_bytes)`.
-    update_lookup_table: HashMap<Sha256Hash, Update>,
+    /// `update_lookup_table.get(&signal_bytes)`. It also holds every update the
+    /// caller supplied that can be announced, one with a malformed member
+    /// included, so none is asked for twice. A sidecar entry that is refused
+    /// when a signal announces it is held too: that the table has a hash means
+    /// the content is known, not that the update is usable. Read an entry
+    /// through `held_update`, which decides.
+    update_lookup_table: HashMap<Sha256Hash, UpdateEntry>,
     /// CAS Announcements by JSON Document Hash: the sidecar's `casUpdates`
     /// (did-btcr2/src/operations/resolve.md:79) and every announcement the
-    /// caller supplied that passed its checks.
-    cas_lookup_table: HashMap<Sha256Hash, CasAnnouncement>,
+    /// caller supplied that passed the checks on its content. A sidecar entry
+    /// that is not a JSON object, and an announcement whose entry for the
+    /// resolved DID is malformed, are held too: a hash in the table can be a
+    /// refused announcement. Read an entry through `held_announcement`, which
+    /// decides.
+    cas_lookup_table: HashMap<Sha256Hash, CasUpdatesEntry>,
     /// SMT Proofs by their decoded `id`, each list in sidecar order: the
-    /// sidecar's `smtProofs` (did-btcr2/src/operations/resolve.md:80). A key
-    /// of any length; only a 32-byte one can equal a root.
-    smt_lookup_table: HashMap<Vec<u8>, Vec<SmtProof>>,
-    /// How many sidecar SMT Proofs were ignored because their `id` has
-    /// non-zero pad bits (resolve.md:82), for the detail of a root with no
-    /// proof.
+    /// sidecar's `smtProofs` (did-btcr2/src/operations/resolve.md:80), a
+    /// malformed proof as its fault. A key of any length; only a 32-byte one
+    /// can equal a root.
+    smt_lookup_table: HashMap<Vec<u8>, Vec<Result<SmtProof, SmtProofError>>>,
+    /// How many sidecar SMT Proofs were ignored because their `id` does not
+    /// decode (resolve.md:80-82), for the detail of a root with no proof.
     smt_ignored_proofs: usize,
     /// Caller-supplied chain tip height, required ([`Resolver::new`] refuses a
     /// resolution without one): the basis for every confirmation count, the
@@ -226,7 +236,7 @@ pub struct Resolver<T = ()> {
     chain_tip_height: u32,
     /// `resolutionOptions.minConf` (default 6): a signal with fewer
     /// confirmations than this is skipped by `find_next_signals`.
-    min_conf: NonZeroU32,
+    min_conf: MinConf,
     /// The spec's `current_block_height` (resolve.md:40): the block height of
     /// the most recently applied update, set in "Apply `update`"
     /// (resolve.md:244). It is the basis for both `confirmations` and the
@@ -399,7 +409,7 @@ impl Resolver {
     /// re-checked, and if the update introduced a beacon the tuples not yet
     /// processed are parked while that beacon's history is fetched. A tuple
     /// from a beacon the document no longer declares by the time it is taken
-    /// is ignored (Process Next Update step 4).
+    /// is ignored (Process Next Update step 5).
     // TODO: Better name for this?
     pub fn resolve(mut self) -> Result<ResolverState, Btcr2Error> {
         // Take the FSM state, leaving the default in its place.
@@ -474,9 +484,12 @@ impl Resolver {
                 // names is known from the sidecar, so it is asked in this
                 // round too. An update an announcement names is known only
                 // once the announcement is in hand, so it can need a second
-                // round. The round stops at the first SMT signal the sidecar
-                // shows fails. The parked tuples stay in `pending_signals`
-                // while the caller answers.
+                // round. The round stops at the first signal, of any Beacon
+                // Type, that the sidecar shows fails: the walk raises its
+                // error and processes nothing behind it (resolve.md:152-167),
+                // so asking for more would spend requests and let a failing
+                // content source hide the error. The parked tuples stay in
+                // `pending_signals` while the caller answers.
                 let round = self.first_content_round(&next_signals);
                 let pass = Pass {
                     signals: next_signals,
@@ -552,7 +565,7 @@ impl Resolver {
         // spec authors.
         signals.sort_by_cached_key(|s| {
             (
-                s.update.target_version_id,
+                s.update.target_version_id(),
                 s.block_height,
                 txid_display_key(&s.txid),
                 s.beacon_address.to_string(),
@@ -592,12 +605,18 @@ impl Resolver {
     /// update table lacks, decided from the sidecar alone (resolve.md:179-181).
     /// `signals` are taken in the order the walk judges them (beacon by beacon
     /// in document order, each beacon's transactions in history order), and
-    /// the round stops at the first SMT signal the sidecar shows fails: no
-    /// proof under its root, no proof that verifies for the DID, or verifying
-    /// proofs that announce different updates. The walk raises that signal's
-    /// error, so nothing behind it is asked for. Distinct and sorted by their
-    /// bytes, so the round does not depend on the order the histories arrived
-    /// in.
+    /// the round stops at the first signal the sidecar shows fails: one of any
+    /// Beacon Type naming an update the table holds but refuses at the match
+    /// (`held_update`), a CAS signal whose announcement the table holds but is
+    /// not a JSON object or has a malformed entry for the DID
+    /// (`held_announcement`), or an SMT signal with no proof under its root, no
+    /// proof that verifies for the DID, or verifying proofs that announce
+    /// different updates. The walk raises that signal's error and processes
+    /// nothing behind it (resolve.md:152-167), so asking for what stands
+    /// behind it would spend requests and let a failing content source hide
+    /// the error. A held update whose fault is judged when it is applied does
+    /// not stop the round. Distinct and sorted by their bytes, so the round
+    /// does not depend on the order the histories arrived in.
     ///
     /// A beacon an applied update adds is requested at the next request
     /// build, after this pass's content rounds, which the spec builds with
@@ -607,28 +626,22 @@ impl Resolver {
         let did = &self.doc().fields.id;
         let mut round: Vec<Sha256Hash> = Vec::new();
         for signal in signals {
-            let hash = signal.signal_bytes;
-            let (wanted, held) = match signal.beacon_type {
-                BeaconType::Singleton => (hash, self.update_lookup_table.contains_key(&hash)),
-                BeaconType::Cas => (hash, self.cas_lookup_table.contains_key(&hash)),
-                // What an SMT signal announces is decided from the sidecar
-                // alone (did-btcr2/src/operations/resolve.md:179-181): the
-                // update its proof names is asked here, and a signal the
-                // sidecar shows fails ends the round, because the walk
-                // raises its error there (resolve.md:152-167) and no tuple
-                // behind it is processed. Its proof is never asked for.
-                BeaconType::SparseMerkleTree => match self.smt_signal_announced(hash, did) {
-                    Ok(Announced::Update(smt_update_hash)) => (
-                        smt_update_hash,
-                        self.update_lookup_table.contains_key(&smt_update_hash),
-                    ),
-                    Ok(Announced::Nothing) => continue,
-                    Err(_) => break,
+            let wanted = match self.held_announcement(signal, did) {
+                None => signal.signal_bytes,
+                Some(Ok(Announced::Nothing)) => continue,
+                Some(Err(_)) => break,
+                Some(Ok(Announced::Update(update_hash))) => match self.held_update(&update_hash) {
+                    // One with a fault that is judged when it is applied
+                    // included: whether it is ever applied is not known yet.
+                    Some(Ok(_)) => continue,
+                    Some(Err(_)) => break,
+                    // The second round asks for an update that a CAS
+                    // Announcement names.
+                    None if signal.beacon_type == BeaconType::Cas => continue,
+                    None => update_hash,
                 },
             };
-            if !held {
-                round.push(wanted);
-            }
+            round.push(wanted);
         }
         round.sort_by_key(|hash| *hash.as_bytes());
         round.dedup();
@@ -674,12 +687,12 @@ impl Resolver {
 
         // Two checks read the confirming block's mediantime, which the
         // transaction status does not carry: resolve.md "Check update.proof"
-        // compares `expires` against it, and "Process Next Update" step 5
+        // compares `expires` against it, and "Process Next Update" step 6
         // compares it against `versionTime`. Ask for every block still
         // missing, once; a second pass without it is the caller's error.
         //
         // The mediantime is read in the loop below for any tuple above the
-        // current version: the step-5 gate and, on apply, the `expires`
+        // current version: the step-6 gate and, on apply, the `expires`
         // check. A signal whose targetVersionId is already at or below the
         // current version at loop entry goes through `confirm_duplicate` only
         // and never reaches either, so its block is not requested. Every
@@ -692,7 +705,7 @@ impl Resolver {
         // unavailable, so a mis-filtered block would surface as
         // INVALID_DID_UPDATE, never as a silently skipped check.
         //
-        // Beacon presence (Process Next Update step 4, checked per tuple in
+        // Beacon presence (Process Next Update step 5, checked per tuple in
         // the loop below) is deliberately NOT a filter here either. Presence
         // is judged when the tuple is taken, and an apply earlier in this
         // same pool can remove a beacon — or re-add one this walk already
@@ -704,8 +717,8 @@ impl Resolver {
         let time_bound = matches!(self.target_condition, TargetCondition::Time(_));
         let missing: BTreeSet<BlockHash> = signals
             .iter()
-            .filter(|s| s.update.target_version_id > self.current_version_id)
-            .filter(|s| time_bound || s.update.proof.inner.expires.is_some())
+            .filter(|s| s.update.target_version_id() > self.current_version_id)
+            .filter(|s| time_bound || s.update.expires().is_some())
             .map(|s| s.block_hash)
             .filter(|hash| !self.block_mediantimes.contains_key(hash))
             .collect();
@@ -742,10 +755,11 @@ impl Resolver {
             // Process Next Update step 5 (resolve.md:196): the tuple's Beacon
             // Address must still be a beacon of the document AT THIS MOMENT —
             // an update applied earlier in this pool may have removed it.
-            // Ignored outright: no versionTime gate (step 5), no
-            // targetVersionId check (step 6), so neither a duplicate nor a LATE_PUBLISHING outcome can come from
-            // it. A key that once controlled a removed beacon cannot advance
-            // the document past the version that removed it.
+            // Ignored outright: no versionTime gate (step 6), no
+            // targetVersionId check (step 7), so neither a duplicate nor a
+            // LATE_PUBLISHING outcome can come from it. A key that once
+            // controlled a removed beacon cannot advance the document past the
+            // version that removed it.
             if !self
                 .doc()
                 .fields
@@ -756,8 +770,12 @@ impl Resolver {
                 continue;
             }
 
+            // Applying the update consumes it, and the gap check below still
+            // needs its version.
+            let target_version_id = update.target_version_id();
+
             // Step 10.1.
-            if update.target_version_id <= self.current_version_id {
+            if target_version_id <= self.current_version_id {
                 // confirm_duplicate indexes update_hash_history at
                 // [targetVersionId - 2], where each entry is an UPDATE
                 // hash appended by the apply branch (step 10.2.7 below).
@@ -784,7 +802,7 @@ impl Resolver {
             // so a DUPLICATE whose block is after versionTime must never abort
             // the loop and suppress a later unique update announced within
             // versionTime. The gate deliberately runs BEFORE the version-gap
-            // check (step 10.3): step 5 precedes step 6 in the spec, so a
+            // check (step 10.3): step 6 precedes step 7 in the spec, so a
             // skipped version announced after versionTime resolves the
             // document in effect so far rather than raising LATE_PUBLISHING.
             // A tuple within versionTime falls through to the apply branch
@@ -798,12 +816,12 @@ impl Resolver {
             // mediantime was requested above; a hole here is the
             // caller's, never an apply that skipped the bound.
             //
-            // Since did-btcr2#391, step 5 copies the state into
+            // Since did-btcr2#391, step 6 copies the state into
             // `requested_state` and processing continues with the rest of
             // the history. This gate still returns the document at once, so
             // a conflicting update announced later is not seen for a
             // `versionTime` request.
-            if update.target_version_id > self.current_version_id
+            if target_version_id > self.current_version_id
                 && let TargetCondition::Time(time) = &self.target_condition
             {
                 let mediantime = self
@@ -811,7 +829,7 @@ impl Resolver {
                     .get(&block_hash)
                     .copied()
                     .ok_or(DriverError::MissingBlockMediantime { block_hash })?;
-                if mediantime > *time {
+                if is_more_recent(mediantime, *time) {
                     return Ok(ResolverState::Resolved(self.terminal_state()));
                 }
             }
@@ -821,7 +839,12 @@ impl Resolver {
                 .current_version_id
                 .checked_add(1)
                 .expect("version_id overflow requires 2^64 updates to a single DID");
-            if update.target_version_id == next_update_version_id {
+            if target_version_id == next_update_version_id {
+                // The update is used from here on, so its other members are
+                // judged now: a malformed `sourceHash`, `targetHash`, proof or
+                // patch is INVALID_DID_UPDATE (resolve.md "Apply `update`").
+                let update = update.into_update()?;
+
                 // resolve.md "Apply update" step 1: a sourceHash that does not
                 // match the contemporary document is INVALID_DID_UPDATE, not
                 // LATE_PUBLISHING (which is reserved for the two
@@ -898,15 +921,15 @@ impl Resolver {
             }
 
             // Step 10.3.
-            if update.target_version_id
+            if target_version_id
                 > self
                     .current_version_id
                     .checked_add(1)
                     .expect("version_id overflow requires 2^64 updates to a single DID")
             {
                 return Err(Btcr2Error::late_publishing(format!(
-                    "found targetVersionId {} while the current versionId is {}",
-                    update.target_version_id, self.current_version_id
+                    "found targetVersionId {target_version_id} while the current versionId is {}",
+                    self.current_version_id
                 )));
             }
         }
@@ -942,7 +965,7 @@ impl Resolver {
     /// `versionId` request does not process the later history.
     fn at_requested_version(&self) -> bool {
         matches!(self.target_condition, TargetCondition::VersionId(version_id)
-            if version_id == self.current_version_id)
+            if version_id.get() == self.current_version_id.get())
     }
 
     /// resolve.md "Process Next Update" step 2 (resolve.md:190): once the
@@ -961,7 +984,7 @@ impl Resolver {
         mut signals: Vec<AppliedSignal>,
     ) -> Vec<AppliedSignal> {
         if self.doc().fields.deactivated {
-            signals.retain(|s| s.update.target_version_id <= self.current_version_id);
+            signals.retain(|s| s.update.target_version_id() <= self.current_version_id);
         }
         signals
     }
@@ -975,7 +998,7 @@ impl Resolver {
     /// rather than a silently earlier document.
     fn history_exhausted(self) -> Result<ResolverState, Btcr2Error> {
         if let TargetCondition::VersionId(version_id) = self.target_condition
-            && version_id != self.current_version_id
+            && version_id.get() != self.current_version_id.get()
         {
             return Err(Btcr2Error::not_found(format!(
                 "versionId {version_id} was requested but the DID's history ends at version {}{}",
@@ -1234,8 +1257,10 @@ impl Resolver {
     /// is checked against that round's request on its own, and a hash is
     /// never asked twice). And no content round is fetched for a tuple
     /// behind one already known to fail: the first round stops at the first
-    /// SMT signal the sidecar shows fails, and the walk stops at the first
-    /// failing tuple before it asks the second round.
+    /// signal the sidecar shows fails (`first_content_round`), and the walk
+    /// stops at the first failing tuple before it asks the second round. A
+    /// tuple behind it is never processed, so fetching for one would only spend
+    /// requests and let a failing content source hide the error.
     fn process_beacon_signals(
         &mut self,
         pass: &Pass,
@@ -1307,33 +1332,49 @@ impl Resolver {
         did: &Did,
         answers: &HashMap<Sha256Hash, Vec<u8>>,
     ) -> Result<Announced, Btcr2Error> {
+        // Only a CAS signal can lack its announcement. An answered one that
+        // passes the checks on the content joins the announcement table, so it
+        // is not asked for again in this resolution, and its entry for `did`
+        // is then judged as a held one's is.
+        let map_update_hash = signal.signal_bytes;
+        if let Some(held) = self.held_announcement(signal, did) {
+            return held;
+        }
+        if let Some(bytes) = answers.get(&map_update_hash)
+            && let Some(announcement) = announcement_from_content(map_update_hash, bytes)?
+        {
+            self.cas_lookup_table
+                .insert(map_update_hash, announcement.into());
+        }
+        // The spec error is raised here, where `map_update_hash` is in scope;
+        // a sentinel mapped later would lose the hash.
+        self.held_announcement(signal, did)
+            .unwrap_or_else(|| Err(Btcr2Error::missing_cas_announcement(map_update_hash)))
+    }
+
+    /// What `signal` announces for `did` as far as the lookup tables say, by
+    /// the rules of [`Self::announced_update`]. `None`: a CAS signal whose
+    /// announcement they lack. The first content round and the walk both judge
+    /// a signal here, so they cannot disagree about one.
+    fn held_announcement(
+        &self,
+        signal: &NextSignal,
+        did: &Did,
+    ) -> Option<Result<Announced, Btcr2Error>> {
         match signal.beacon_type {
-            BeaconType::Singleton => Ok(Announced::Update(signal.signal_bytes)),
+            BeaconType::Singleton => Some(Ok(Announced::Update(signal.signal_bytes))),
             BeaconType::Cas => {
-                // The spec error is raised here, where `map_update_hash` is
-                // in scope; a sentinel mapped later would lose the hash.
-                let map_update_hash = signal.signal_bytes;
-                let update_hash =
-                    if let Some(announcement) = self.cas_lookup_table.get(&map_update_hash) {
-                        announcement.update_hash(did)
-                    } else {
-                        // An answered announcement that passes every check joins
-                        // the announcement table, so it is not asked for again
-                        // in this resolution.
-                        let found = match answers.get(&map_update_hash) {
-                            Some(bytes) => announcement_from_content(map_update_hash, bytes)?,
-                            None => None,
-                        };
-                        let Some(announcement) = found else {
-                            return Err(Btcr2Error::missing_cas_announcement(map_update_hash));
-                        };
-                        let update_hash = announcement.update_hash(did);
-                        self.cas_lookup_table.insert(map_update_hash, announcement);
-                        update_hash
-                    };
-                Ok(update_hash.map_or(Announced::Nothing, Announced::Update))
+                let announcement = self.cas_lookup_table.get(&signal.signal_bytes)?;
+                Some(match announcement.update_hash(did) {
+                    Ok(update_hash) => {
+                        Ok(update_hash.map_or(Announced::Nothing, Announced::Update))
+                    }
+                    Err(reason) => Err(refused_announcement(signal.signal_bytes, reason)),
+                })
             }
-            BeaconType::SparseMerkleTree => self.smt_signal_announced(signal.signal_bytes, did),
+            BeaconType::SparseMerkleTree => {
+                Some(self.smt_signal_announced(signal.signal_bytes, did))
+            }
         }
     }
 
@@ -1354,13 +1395,22 @@ impl Resolver {
         )
     }
 
+    /// What the update table gives for `hash`: `None` when it lacks the hash,
+    /// otherwise the update, or the refusal of one that is held but cannot be
+    /// announced. The one place an entry is taken out of the table.
+    fn held_update(&self, hash: &Sha256Hash) -> Option<Result<&AnnouncedUpdate, Btcr2Error>> {
+        self.update_lookup_table
+            .get(hash)
+            .map(|entry| entry.announced(*hash))
+    }
+
     /// The update whose JSON Document Hash is `update_hash`, from the update
     /// table or from `answers` (resolve.md:162-166).
     fn update_for(
         &mut self,
         update_hash: Sha256Hash,
         answers: &HashMap<Sha256Hash, Vec<u8>>,
-    ) -> Result<Update, Btcr2Error> {
+    ) -> Result<AnnouncedUpdate, Btcr2Error> {
         // The spec-form sidecar is keyed by JSON Document Hash; the update
         // hash a signal announces IS that hash, so the sidecar is consulted
         // first (resolve.md:163) and the caller's answer only for what it
@@ -1368,19 +1418,21 @@ impl Resolver {
         //
         // The spec error is raised here, where the missed update hash is in
         // scope; a sentinel mapped later would lose the hash.
-        if let Some(update) = self.update_lookup_table.get(&update_hash) {
-            return Ok(update.clone());
+        if let Some(held) = self.held_update(&update_hash) {
+            return held.cloned();
         }
-        // An answered update that passes every check joins the lookup table,
-        // so a repeat of `update_hash` later in this pass, or in a later
-        // pass, is not asked for again.
+        // An answered update that passes the checks of the match joins the
+        // lookup table, one with another member malformed included, so a
+        // repeat of `update_hash` later in this pass, or in a later pass, is
+        // not asked for again.
         let found = match answers.get(&update_hash) {
             Some(bytes) => update_from_content(update_hash, bytes)?,
             None => None,
         };
         match found {
             Some(update) => {
-                self.update_lookup_table.insert(update_hash, update.clone());
+                self.update_lookup_table
+                    .insert(update_hash, update.clone().into());
                 Ok(update)
             }
             None => Err(Btcr2Error::missing_update_data(update_hash)),
@@ -1464,6 +1516,9 @@ impl<T> Resolver<T> {
         let confirmations = self
             .current_block_height
             .map_or(0, |height| confirmations(self.chain_tip_height, height));
+        // The metadata keeps its u32. The one count that does not fit is a
+        // block at height 0 under a tip of u32::MAX.
+        let confirmations = u32::try_from(confirmations).unwrap_or(u32::MAX);
         let document_metadata = crate::document::DocumentMetadata {
             version_id: self.current_version_id,
             confirmations,
@@ -1486,8 +1541,21 @@ impl<T> Resolver<T> {
 /// yet visible to the caller. The tip is fixed once per resolve while the
 /// histories arrive over several rounds, so a block can land above it
 /// mid-walk.
-fn confirmations(tip: u32, height: u32) -> u32 {
-    tip.checked_sub(height).map_or(0, |d| d.saturating_add(1))
+///
+/// The count is a `u64` because it can be 2^32, and `minConf` is compared
+/// with the true count.
+fn confirmations(tip: u32, height: u32) -> u64 {
+    tip.checked_sub(height).map_or(0, |d| u64::from(d) + 1)
+}
+
+/// Whether a block's `mediantime` is more recent than `versionTime`
+/// (did-btcr2/src/operations/resolve.md:197-201, "Process Next Update" step 6).
+/// An equal time is not. A block's `mediantime` is whole seconds; a fraction a
+/// caller supplies counts, so a later moment of the same second is.
+fn is_more_recent(mediantime: DateTime<Utc>, version_time: VersionTime) -> bool {
+    let seconds = mediantime.timestamp();
+    let bound = version_time.unix_seconds();
+    seconds > bound || (seconds == bound && mediantime.timestamp_subsec_nanos() > 0)
 }
 
 /// The JSON Document Hash of the contemporary document, a failure to
@@ -1669,13 +1737,13 @@ pub fn esplora_base_url(url: &str) -> Result<String, EsploraUrlError> {
 }
 
 /// The spec's `updates` tuple (resolve.md:33,159-167): a beacon signal paired
-/// with the sidecar [`Update`] it resolves to, the confirming block's
+/// with the [`AnnouncedUpdate`] it names, the confirming block's
 /// metadata (height for the confirmations computation, time and hash for the
 /// mediantime checks), and the Beacon Address whose history announced it
 /// (resolve.md:161). Produced by [`Resolver::process_beacon_signals`].
 #[derive(Debug)]
 struct AppliedSignal {
-    update: Update,
+    update: AnnouncedUpdate,
     block_height: u32,
     block_time: DateTime<Utc>,
     /// Hash of the confirming block: the key under which its `mediantime` is
@@ -1903,7 +1971,7 @@ pub enum ResolverState {
     /// beacon signal: an update's proof carries `expires`
     /// (did-btcr2/src/operations/resolve.md, "Check update.proof"), or a
     /// `versionTime` bound is in force and is compared against the block's
-    /// mediantime ("Process Next Update" step 5). One
+    /// mediantime ("Process Next Update" step 6). One
     /// `GET {rpc_host}/block/{hash}` per block; parse `id` and `mediantime`
     /// from each body and feed them back with
     /// [`Resolver::<WaitingForBlockTimes>::process_block_times`]. A walk with
@@ -1959,10 +2027,13 @@ pub enum ResolverState {
     /// envelope ([`crate::limits::UPDATE_TEXT_EXTRA_DEPTH`]), at any depth, is
     /// `INVALID_DID_UPDATE`, checked before it is parsed; an
     /// update that is not JSON, gives a member name twice, is not I-JSON, has
-    /// a JSON Document Hash that is not the requested hash (resolve.md:166)
-    /// or is not a BTCR2 Signed Update is `INVALID_DID_UPDATE`. An update that
-    /// passes joins the updates the sidecar supplied, so it is not asked for
-    /// again. A CAS
+    /// a JSON Document Hash that is not the requested hash (resolve.md:166),
+    /// is not a JSON object, or has a `targetVersionId` that does not read is
+    /// `INVALID_DID_UPDATE`. An update that passes joins the updates the
+    /// sidecar supplied, so it is not asked for again; a malformed
+    /// `sourceHash`, `targetHash`, proof or patch in it is
+    /// `INVALID_DID_UPDATE` when the update is applied, and has no effect if it
+    /// never is. A CAS
     /// Announcement is checked the same way, against its own bound: not
     /// available is `MISSING_UPDATE_DATA`; over
     /// [`crate::limits::MAX_ANNOUNCEMENT_BYTES`] is `RESOURCE_LIMIT_EXCEEDED`;
@@ -2114,8 +2185,13 @@ fn genesis_from_content(
 /// (resolve.md:162-166). `Ok(None)`: the bytes are not the content, so the
 /// update is not available. After the raw hash and the size bound, the
 /// nesting of the text is checked ([`text_depth_breach`] with
-/// [`UPDATE_TEXT_EXTRA_DEPTH`]), before any parse.
-fn update_from_content(hash: Sha256Hash, bytes: &[u8]) -> Result<Option<Update>, Btcr2Error> {
+/// [`UPDATE_TEXT_EXTRA_DEPTH`]), before any parse. Of the update's members
+/// only `targetVersionId` is judged here; a fault in another one is raised when
+/// the update is applied.
+fn update_from_content(
+    hash: Sha256Hash,
+    bytes: &[u8],
+) -> Result<Option<AnnouncedUpdate>, Btcr2Error> {
     let hex = hex::encode(hash.as_bytes());
     match raw_content(hash, bytes, MAX_DOCUMENT_BYTES) {
         RawContent::Other => return Ok(None),
@@ -2165,6 +2241,7 @@ fn update_from_content(hash: Sha256Hash, bytes: &[u8]) -> Result<Option<Update>,
     match crate::json::first_repeat(bytes) {
         Err(e) => return Err(not_json().with_source(e)),
         Ok(Some(pointer)) => {
+            let pointer = limits::shown_pointer(&pointer, limits::SHOWN_TEXT_CHARS);
             return Err(Btcr2Error::invalid_did_update(format!(
                 "update_hash={hex}: the supplied content gives the member name at `{pointer}` more than once"
             )));
@@ -2187,19 +2264,27 @@ fn update_from_content(hash: Sha256Hash, bytes: &[u8]) -> Result<Option<Update>,
             hex::encode(json_document_hash.as_bytes())
         )));
     }
-    Update::from_json_value(value).map(Some)
+    // At the match resolve.md:165-166 raises INVALID_DID_UPDATE only for an
+    // update that is not a JSON object and for a wrong hash. Refusing an
+    // unreadable `targetVersionId` here too is this crate's choice: the walk
+    // sorts the tuples by it (resolve.md:195), so without it the tuple has no
+    // place. So such an update fails the resolution even when the document no
+    // longer declares the beacon that announced it.
+    AnnouncedUpdate::from_json_value(value)
+        .map(Some)
+        .map_err(|reason| refused_when_announced(hash, reason))
 }
 
 /// What an SMT Beacon Signal carrying `smt_root` announces for `did`, given
 /// the sidecar's SMT table (`smt_lookup_table`, keyed by decoded `id`) and the
-/// count of proofs it left out for non-zero pad bits (`ignored`).
+/// count of proofs it left out because their `id` does not decode (`ignored`).
 ///
 /// This is the one place the SMT Beacon arm decides: the resolver calls it
 /// for every SMT signal, and the hidden test-support comparison calls it too,
 /// so a copy of the rule outside the core is checked against this code rather
 /// than against a restatement.
 pub(crate) fn smt_root_announced(
-    smt_lookup_table: &HashMap<Vec<u8>, Vec<SmtProof>>,
+    smt_lookup_table: &HashMap<Vec<u8>, Vec<Result<SmtProof, SmtProofError>>>,
     ignored: usize,
     smt_root: Sha256Hash,
     did: &Did,
@@ -2220,9 +2305,10 @@ pub(crate) fn smt_root_announced(
 /// SMT Proofs the sidecar holds under `smt_root`, in sidecar order.
 ///
 /// No candidate is `MISSING_UPDATE_DATA`, naming the root and the `ignored`
-/// count of proofs left out for non-zero pad bits. Every candidate is
-/// verified for `did`; none verifying is `INVALID_SIGNAL_DATA`, with the
-/// first failure as the cause. The verifying candidates must announce the
+/// count of proofs left out because their `id` does not decode. Every
+/// candidate is verified for `did`, and a malformed one is a candidate that
+/// does not verify; none verifying is `INVALID_SIGNAL_DATA`, with the first
+/// failure as the cause. The verifying candidates must announce the
 /// same thing: the decoded `updateId` as the update hash or, without one, no
 /// update; verifying candidates that disagree are `INVALID_SIGNAL_DATA`.
 ///
@@ -2236,15 +2322,19 @@ pub(crate) fn smt_root_announced(
 fn smt_announced(
     smt_root: Sha256Hash,
     did: &Did,
-    candidates: &[SmtProof],
+    candidates: &[Result<SmtProof, SmtProofError>],
     ignored: usize,
 ) -> Result<Announced, Btcr2Error> {
     // What the first verifying candidate announces: its update hash, or
     // `None` for a proof without `updateId`.
     let mut verified: Option<Option<Sha256Hash>> = None;
-    let mut first_failure: Option<SmtVerifyError> = None;
-    for proof in candidates {
-        match proof.verify(did) {
+    let mut first_failure: Option<SmtCandidateFailure> = None;
+    for candidate in candidates {
+        let outcome = match candidate {
+            Ok(proof) => proof.verify(did).map_err(SmtCandidateFailure::Unverified),
+            Err(malformed) => Err(SmtCandidateFailure::Malformed(malformed.clone())),
+        };
+        match outcome {
             Ok(announced) => match verified {
                 None => verified = Some(announced),
                 Some(earlier) if earlier != announced => {
@@ -2275,6 +2365,17 @@ fn smt_announced(
     Ok(Announced::Update(update_hash))
 }
 
+/// The refusal of the CAS Announcement a signal names by `map_update_hash`,
+/// held in the sidecar or fetched, for `reason`
+/// (did-btcr2/src/operations/resolve.md:174).
+fn refused_announcement(map_update_hash: Sha256Hash, reason: CasAnnouncementError) -> Btcr2Error {
+    Btcr2Error::invalid_did_update(format!(
+        "map_update_hash={}: the CAS Announcement is invalid",
+        hex::encode(map_update_hash.as_bytes())
+    ))
+    .with_source(reason)
+}
+
 /// A CAS Announcement the caller supplied for `map_update_hash`, judged in
 /// this order (did-btcr2/src/operations/resolve.md:172): bytes whose SHA-256
 /// is not `map_update_hash` are not the content, so `Ok(None)`, not available
@@ -2285,7 +2386,8 @@ fn smt_announced(
 /// resolve.md:174), or whose JSON Document Hash is not `map_update_hash` is
 /// `INVALID_DID_UPDATE`: errors.md:21 defines that code for an error in a CAS
 /// Announcement, and keeps `INVALID_SIGNAL_DATA` for data that does not agree
-/// with its Signal Bytes, such as an SMT Proof (errors.md:29).
+/// with its Signal Bytes, such as an SMT Proof (errors.md:29). Its entries are
+/// not read here: `Resolver::held_announcement` judges the resolved DID's.
 fn announcement_from_content(
     map_update_hash: Sha256Hash,
     bytes: &[u8],
@@ -2323,7 +2425,10 @@ fn announcement_from_content(
     // fault left is an error in the CAS Announcement, `INVALID_DID_UPDATE`
     // (errors.md:21; resolve.md:174 names it for an announcement that is not
     // a JSON object), as for an update's content (resolve.md:165-166). No
-    // number check is needed, since an announcement holds only strings.
+    // number check is needed. The SHA-256 of the bytes and the JSON Document
+    // Hash must both be `map_update_hash`, so only the canonical text passes,
+    // and it writes every number as the double it is read as; and the only
+    // entry read is the resolved DID's, a string.
     let not_json = || {
         Btcr2Error::invalid_did_update(format!(
             "map_update_hash={hex}: the supplied content is not JSON"
@@ -2332,6 +2437,7 @@ fn announcement_from_content(
     match crate::json::first_repeat(bytes) {
         Err(e) => return Err(not_json().with_source(e)),
         Ok(Some(pointer)) => {
+            let pointer = limits::shown_pointer(&pointer, limits::SHOWN_TEXT_CHARS);
             return Err(Btcr2Error::invalid_did_update(format!(
                 "map_update_hash={hex}: the supplied content gives the member name at `{pointer}` more than once"
             )));
@@ -2360,11 +2466,11 @@ fn announcement_from_content(
 #[derive(Debug)]
 enum TargetCondition {
     /// `versionId`: stop once `current_version_id` reaches it.
-    VersionId(NonZeroU64),
+    VersionId(VersionId),
 
     /// `versionTime`: stop before the first unique update whose block
     /// `mediantime` is after it.
-    Time(DateTime<Utc>),
+    Time(VersionTime),
 
     /// Neither option: apply every confirmed update. There is no implicit
     /// "now" bound — a block whose timestamp is ahead of this resolver's
@@ -2454,14 +2560,15 @@ pub(crate) fn history_under_first_request(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::document::Document;
     use crate::error::{ErrorCode, assert_keeps_cause};
-    use crate::smt::{SmtProof, SmtVerifyError};
+    use crate::smt::{SmtProof, SmtProofError, SmtVerifyError};
     use crate::test_support::smt::{
         COHORT_SEEDS, HONEST_NONCE, HONEST_UPDATE_ID, Injection, QGPAKAW4_DID, Tree, external_did,
-        honest_cohort, update_id_only_rewrite, with_id, with_pad_bit_id,
+        honest_cohort, malformed_proofs, non_canonical_base64url, proofs_whose_id_does_not_decode,
+        update_id_only_rewrite, with_id, with_pad_bit_id, with_proof_member,
     };
     use crate::test_vectors::{
         AnnouncementDelivery, AssertionKind, CasStore, ChainFixture, CodeDivergence, Corpus,
@@ -2477,6 +2584,7 @@ mod tests {
         stale_overrides, test_suite_checked_out, unclassified_rows_with, unused_divergences,
         unused_outcome_divergences, vacuous_substring, version_id_matches,
     };
+    use crate::update::Update;
     use std::collections::BTreeMap;
 
     /// The discovered vector set, or `None` when the `test-suite/` submodule is
@@ -3780,9 +3888,9 @@ mod tests {
     /// `/block/{hash}` body for one of its announcements: the capture tool
     /// records every announcement's block, so a missing one is a defective
     /// capture, not a probe to skip.
-    fn version_time_probe_bound(f: &ChainFixture, id: &str) -> DateTime<Utc> {
+    fn version_time_probe_bound(f: &ChainFixture, id: &str) -> VersionTime {
         match f.earliest_signal_mediantime() {
-            Ok(earliest) => ts(earliest - 1),
+            Ok(earliest) => version_time_at(earliest - 1),
             Err(missing) => panic!(
                 "{id}: the versionTime probe compares against block mediantimes and the \
                  capture holds no `/block/{missing}` body; re-run capture to record the \
@@ -3958,26 +4066,21 @@ mod tests {
 
         let version_id = (!requested["versionId"].is_null()).then(|| {
             let raw = field_str(input, "resolutionOptions.versionId", ctx);
-            raw.parse::<NonZeroU64>().unwrap_or_else(|e| {
-                panic!("{ctx}: resolutionOptions.versionId {raw:?} is not a positive integer: {e}")
+            raw.parse::<VersionId>().unwrap_or_else(|e| {
+                panic!("{ctx}: resolutionOptions.versionId {raw:?} is not a versionId: {e}")
             })
         });
         let version_time = (!requested["versionTime"].is_null()).then(|| {
             let raw = field_str(input, "resolutionOptions.versionTime", ctx);
-            DateTime::parse_from_rfc3339(raw)
-                .unwrap_or_else(|e| {
-                    panic!("{ctx}: resolutionOptions.versionTime {raw:?} is not RFC 3339: {e}")
-                })
-                .with_timezone(&Utc)
+            raw.parse::<VersionTime>().unwrap_or_else(|e| {
+                panic!("{ctx}: resolutionOptions.versionTime {raw:?} is not a versionTime: {e}")
+            })
         });
         let min_conf = (!requested["minConf"].is_null()).then(|| {
             let raw = field_u64(input, "resolutionOptions.minConf", ctx);
-            u32::try_from(raw)
-                .ok()
-                .and_then(NonZeroU32::new)
-                .unwrap_or_else(|| {
-                    panic!("{ctx}: resolutionOptions.minConf {raw} is not a positive u32")
-                })
+            MinConf::try_from(raw).unwrap_or_else(|e| {
+                panic!("{ctx}: resolutionOptions.minConf {raw} is not a minConf: {e}")
+            })
         });
 
         ResolutionOptions {
@@ -6996,8 +7099,8 @@ mod tests {
         let err = Resolver::new(
             initial.clone(),
             ResolutionOptions {
-                version_id: Some(NonZeroU64::new(2).expect("2 is non-zero")),
-                version_time: Some(ts(1_700_000_000)),
+                version_id: Some(requested_version(2)),
+                version_time: Some(version_time_at(1_700_000_000)),
                 ..test_options()
             },
         )
@@ -7017,7 +7120,7 @@ mod tests {
         Resolver::new(
             initial.clone(),
             ResolutionOptions {
-                version_id: Some(NonZeroU64::new(2).expect("2 is non-zero")),
+                version_id: Some(requested_version(2)),
                 ..test_options()
             },
         )
@@ -7025,7 +7128,7 @@ mod tests {
         Resolver::new(
             initial,
             ResolutionOptions {
-                version_time: Some(ts(1_700_000_000)),
+                version_time: Some(version_time_at(1_700_000_000)),
                 ..test_options()
             },
         )
@@ -7077,8 +7180,8 @@ mod tests {
         let err = Document::resolve(
             &did,
             ResolutionOptions {
-                version_id: Some(NonZeroU64::MIN),
-                version_time: Some(ts(1_700_000_000)),
+                version_id: Some(requested_version(1)),
+                version_time: Some(version_time_at(1_700_000_000)),
                 ..test_options()
             },
         )
@@ -7104,7 +7207,7 @@ mod tests {
 
         // Each table entry is keyed by the JCS hash of the corresponding update.
         for update in &sidecar.updates {
-            let key = update.json_document_hash();
+            let key = update.json_document_hash().expect("a signed update hashes");
             assert!(
                 sidecar.update_lookup_table.contains_key(&key),
                 "lookup table must be keyed by Update::json_document_hash"
@@ -7195,13 +7298,11 @@ mod tests {
     /// Spec: did-btcr2/src/operations/resolve.md:25.
     #[test]
     fn the_version_conflict_is_checked_before_the_chain_tip() {
-        let version_time = DateTime::parse_from_rfc3339("2025-01-01T00:00:00Z")
-            .expect("a valid RFC 3339 time")
-            .with_timezone(&Utc);
+        let version_time = "2025-01-01T00:00:00Z".parse().expect("a versionTime");
         let err = Resolver::new(
             qgpakaw4_initial_document(),
             ResolutionOptions {
-                version_id: Some(NonZeroU64::MIN),
+                version_id: Some(requested_version(1)),
                 version_time: Some(version_time),
                 chain_tip_height: None,
                 ..test_options()
@@ -7262,7 +7363,11 @@ mod tests {
         assert_eq!(confirmations(100, 90), 11);
         assert_eq!(confirmations(100, 100), 1);
         assert_eq!(confirmations(100, 150), 0);
-        assert_eq!(confirmations(u32::MAX, 0), u32::MAX, "saturates at the top");
+        assert_eq!(
+            confirmations(u32::MAX, 0),
+            1 << 32,
+            "the largest count is one past a u32, and is not cut to it"
+        );
     }
 
     /// A signal one block above the caller's chain tip has zero
@@ -7286,7 +7391,7 @@ mod tests {
         let fixture = genesis_capture_fixture(&initial, vec![tx], Vec::new());
         let options = ResolutionOptions {
             sidecar_data: Some(SidecarData::new(None, vec![v2], None, None)),
-            min_conf: Some(NonZeroU32::MIN),
+            min_conf: MinConf::new(1),
             chain_tip_height: Some(height - 1),
             ..test_options()
         };
@@ -7578,6 +7683,16 @@ mod tests {
         );
         assert_spends_from(&tx, from);
         tx
+    }
+
+    /// The `versionId` option `n`.
+    fn requested_version(n: u64) -> VersionId {
+        VersionId::try_from(n).expect("a versionId")
+    }
+
+    /// The `versionTime` option at a unix timestamp (seconds).
+    fn version_time_at(secs: i64) -> VersionTime {
+        VersionTime::try_from(secs).expect("a versionTime")
     }
 
     /// A `DateTime<Utc>` from a unix timestamp (seconds).
@@ -8652,7 +8767,7 @@ mod tests {
     /// versionTime, `bb` before it — so a comparison against the header time
     /// would return v3 (or v1). Only the mediantime rule yields v2.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 5
+    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 6
     /// and footnote 5 (the tuple's block `mediantime` is after `versionTime`).
     #[test]
     fn version_time_mid_batch_returns_the_version_in_effect() {
@@ -8683,7 +8798,7 @@ mod tests {
         let sidecar = SidecarData::new(None, vec![update1, update2], None, None);
         let options = ResolutionOptions {
             sidecar_data: Some(sidecar),
-            version_time: Some(ts(version_time)),
+            version_time: Some(version_time_at(version_time)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -8724,7 +8839,7 @@ mod tests {
         let sidecar = SidecarData::new(None, vec![update1], None, None);
         let options = ResolutionOptions {
             sidecar_data: Some(sidecar),
-            version_time: Some(ts(version_time)),
+            version_time: Some(version_time_at(version_time)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -8739,6 +8854,54 @@ mod tests {
             2,
             "a mediantime equal to versionTime is not after it: the update applies"
         );
+    }
+
+    /// "More recent" is judged on the second and on a fraction the caller
+    /// supplies: the second of `versionTime` itself is not later, the next
+    /// second is, and so is any later moment of the same second.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:197-201, "Process Next Update"
+    /// step 6, and did-btcr2/src/data-structures.md:345.
+    #[test]
+    fn version_time_compares_with_the_second_and_its_fraction() {
+        let (initial, update1, _update2) = chained_two_updates();
+        let bound = 1_700_000_100i64;
+        for (secs, nanos, expected_version) in [
+            (bound - 1, 0, 2),
+            (bound - 1, 999_999_999, 2),
+            (bound, 0, 2),
+            (bound, 1, 1),
+            (bound, 500_000_000, 1),
+            (bound + 1, 0, 1),
+        ] {
+            let tx = confirmed_signal_tx_in_block(
+                update1.json_document_hash(),
+                100,
+                bound,
+                &"aa".repeat(32),
+                0xa4,
+                &chain_first_beacon(&initial),
+            );
+            let mediantime = DateTime::from_timestamp(secs, nanos).expect("in range");
+            let mediantimes = HashMap::from([(block_hash_of(0xaa), mediantime)]);
+            let options = ResolutionOptions {
+                sidecar_data: Some(SidecarData::new(None, vec![update1.clone()], None, None)),
+                version_time: Some(version_time_at(bound)),
+                ..test_options()
+            };
+            let resolver = Resolver::new(initial.clone(), options).expect("the options are valid");
+            let (result, _) = try_drive_serving_blocks(resolver, vec![tx], &mediantimes);
+            assert_eq!(
+                u64::from(
+                    result
+                        .expect("the walk resolves")
+                        .document_metadata
+                        .version_id
+                ),
+                expected_version,
+                "mediantime {secs}.{nanos:09} against versionTime {bound}"
+            );
+        }
     }
 
     /// Under a `versionTime` bound the block is required even when no proof
@@ -8758,7 +8921,7 @@ mod tests {
         let sidecar = SidecarData::new(None, vec![update1], None, None);
         let options = ResolutionOptions {
             sidecar_data: Some(sidecar),
-            version_time: Some(ts(1_700_000_100)),
+            version_time: Some(version_time_at(1_700_000_100)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -8796,7 +8959,7 @@ mod tests {
     /// tuple above the current version — a naive per-every-tuple check would
     /// abort at the late duplicate and wrongly return v2.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 5,
+    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 6,
     /// footnote 4.
     #[test]
     fn version_time_cutoff_ignores_duplicate_tuples() {
@@ -8840,7 +9003,7 @@ mod tests {
         let sidecar = SidecarData::new(None, vec![update1, update2], None, None);
         let options = ResolutionOptions {
             sidecar_data: Some(sidecar),
-            version_time: Some(ts(version_time)),
+            version_time: Some(version_time_at(version_time)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -8867,11 +9030,11 @@ mod tests {
     /// A gate confined to the `== current + 1` apply branch would fall
     /// through to the gap check and raise LATE_PUBLISHING instead.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 5
+    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 6
     /// (the bullet `targetVersionId` more than `current_version_id`),
-    /// evaluated before step 6.
-    /// Since did-btcr2#391, step 5 copies the state into `requested_state`
-    /// and step 6 still runs, so the spec raises LATE_PUBLISHING for this
+    /// evaluated before step 7.
+    /// Since did-btcr2#391, step 6 copies the state into `requested_state`
+    /// and step 7 still runs, so the spec raises LATE_PUBLISHING for this
     /// history; the test pins the stop the resolver still takes.
     #[test]
     fn version_time_bound_gates_a_tuple_beyond_the_next_version() {
@@ -8892,7 +9055,7 @@ mod tests {
         let sidecar = SidecarData::new(None, vec![update2.clone()], None, None);
         let options = ResolutionOptions {
             sidecar_data: Some(sidecar),
-            version_time: Some(ts(mediantime_cc - 50)),
+            version_time: Some(version_time_at(mediantime_cc - 50)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -8911,12 +9074,12 @@ mod tests {
     }
 
     /// Control for the test above: the same lone v3 announcement with
-    /// `versionTime` AFTER its block mediantime passes the step-5 gate and
+    /// `versionTime` AFTER its block mediantime passes the step-6 gate and
     /// reaches the version-gap check, which raises LATE_PUBLISHING because
     /// v2 was never announced.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 5
-    /// (no condition holds) then step 6, "Check update.targetVersionId".
+    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 6
+    /// (no condition holds) then step 7, "Check update.targetVersionId".
     #[test]
     fn version_time_after_a_skipped_version_is_late_publishing() {
         let (initial, _update1, update2) = chained_two_updates();
@@ -8935,7 +9098,7 @@ mod tests {
         let sidecar = SidecarData::new(None, vec![update2.clone()], None, None);
         let options = ResolutionOptions {
             sidecar_data: Some(sidecar),
-            version_time: Some(ts(mediantime_cc + 50)),
+            version_time: Some(version_time_at(mediantime_cc + 50)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -8988,7 +9151,7 @@ mod tests {
         // The duplicate arm: v2 again, against a history whose v2 hash
         // differs from this update's.
         assert_eq!(u64::from(update1.target_version_id), 2);
-        let duplicate = update1
+        let duplicate = AnnouncedUpdate::from(update1)
             .confirm_duplicate(&[Sha256Hash::from([0xab; 32])])
             .expect_err("a conflicting duplicate is late publishing");
         assert_eq!(duplicate.code(), gap.code(), "{duplicate:?} vs {gap:?}");
@@ -9008,7 +9171,7 @@ mod tests {
     /// hours) is still applied. A resolver that silently bounded the walk at
     /// "now" would return version 1 here and a different answer minutes later.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 5
+    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 6
     /// (the cutoff applies only "if `resolutionOptions.versionTime` is
     /// provided").
     #[test]
@@ -9050,7 +9213,7 @@ mod tests {
     /// and `versionId: 2` (mid-walk) resolve.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" steps
-    /// 1 and 2 (raise `NOT_FOUND` if `updates` is empty and `versionId` is
+    /// 1 and 3 (raise `NOT_FOUND` if `updates` is empty and `versionId` is
     /// provided).
     #[test]
     fn version_id_beyond_the_history_is_not_found() {
@@ -9074,7 +9237,7 @@ mod tests {
                 SidecarData::new(None, vec![update1.clone(), update2.clone()], None, None);
             let options = ResolutionOptions {
                 sidecar_data: Some(sidecar),
-                version_id: NonZeroU64::new(version_id),
+                version_id: Some(requested_version(version_id)),
                 ..test_options()
             };
             let resolver = Resolver::new(initial.clone(), options).expect("the options are valid");
@@ -9127,7 +9290,7 @@ mod tests {
             let sidecar = SidecarData::new(None, vec![deactivate.clone()], None, None);
             let options = ResolutionOptions {
                 sidecar_data: Some(sidecar),
-                version_id: NonZeroU64::new(version_id),
+                version_id: Some(requested_version(version_id)),
                 ..test_options()
             };
             let resolver = Resolver::new(initial.clone(), options).expect("the options are valid");
@@ -9177,10 +9340,14 @@ mod tests {
         assert_eq!(latest.document_metadata.version_id.get(), 2);
     }
 
-    /// A deactivating v2 announced at height 100 and, on the same beacon at
-    /// height 110, `other` (another update targeting version 2, or the same
-    /// one again): resolved with both in the sidecar and no versionId.
-    fn resolve_deactivation_then(other: Update) -> Result<ResolutionResult, Btcr2Error> {
+    /// A deactivating v2 in the sidecar, announced at height 100 and, on the
+    /// same beacon at height 110, `other` from `origin` (another update
+    /// targeting version 2, the same one again, or a later version): resolved
+    /// with no versionId.
+    fn resolve_deactivation_then(
+        origin: Origin,
+        other: &serde_json::Value,
+    ) -> Result<ResolutionResult, Btcr2Error> {
         let (did, initial) = chain_initial_document();
         let vm_id = format!("{}#initialKey", did.encode());
         let deactivate = Document::from(initial.clone())
@@ -9190,29 +9357,8 @@ mod tests {
                 NonZeroU64::new(2).expect("2 is non-zero"),
             )
             .expect("the deactivation constructs against the initial document");
-        let beacon = chain_first_beacon(&initial);
-        let txs = vec![
-            confirmed_signal_tx(
-                deactivate.json_document_hash(),
-                100,
-                1_700_000_000,
-                0xd1,
-                &beacon,
-            ),
-            confirmed_signal_tx(
-                other.json_document_hash(),
-                110,
-                1_700_000_600,
-                0xd2,
-                &beacon,
-            ),
-        ];
-        let options = ResolutionOptions {
-            sidecar_data: Some(SidecarData::new(None, vec![deactivate, other], None, None)),
-            ..test_options()
-        };
-        let resolver = Resolver::new(initial, options).expect("the options are valid");
-        try_drive_to_resolved(resolver, txs)
+        let signals = [(0, &deactivate.json, 100), (0, other, 110)];
+        resolve_with_last_update_from(origin, &initial, test_options(), &signals).0
     }
 
     /// After a deactivating update, the resolver drops only the updates past
@@ -9232,7 +9378,7 @@ mod tests {
             )
             .expect("a second version-2 update constructs");
 
-        let err = resolve_deactivation_then(conflicting)
+        let err = resolve_deactivation_then(Origin::Sidecar, &conflicting.json)
             .expect_err("a conflicting duplicate of the deactivating update");
         assert_eq!(err.code(), ErrorCode::LatePublishing, "{err:?}");
         assert_eq!(
@@ -9256,7 +9402,8 @@ mod tests {
             )
             .expect("the deactivation constructs against the initial document");
 
-        let result = resolve_deactivation_then(same).expect("a matching duplicate resolves");
+        let result = resolve_deactivation_then(Origin::Sidecar, &same.json)
+            .expect("a matching duplicate resolves");
         assert!(result.document_metadata.deactivated);
         assert_eq!(result.document_metadata.version_id.get(), 2);
     }
@@ -9387,6 +9534,48 @@ mod tests {
         }
     }
 
+    /// The document version and `confirmations` a one-update history resolves
+    /// to with its signal at height 0 under a chain tip of `u32::MAX`, the
+    /// most confirmations a signal can have (2^32).
+    fn resolve_under_the_deepest_chain(min_conf: u64) -> (u64, u32) {
+        let (initial, update1, _update2) = chained_two_updates();
+        let tx = confirmed_signal_tx(
+            update1.json_document_hash(),
+            0,
+            1_700_000_000,
+            0xc8,
+            &chain_first_beacon(&initial),
+        );
+        let options = ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(None, vec![update1], None, None)),
+            chain_tip_height: Some(u32::MAX),
+            min_conf: Some(MinConf::try_from(min_conf).expect("a minConf")),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+        let metadata = drive_to_resolved(resolver, vec![tx]).document_metadata;
+        (metadata.version_id.get(), metadata.confirmations)
+    }
+
+    /// A `minConf` above `u32::MAX` is valid (data-structures.md:346) and is
+    /// compared with the true count: 2^32 confirmations meet a `minConf` of
+    /// 2^32 and not one of 2^32 + 1. The metadata's `confirmations` is a u32
+    /// and reports the largest one.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:148.
+    #[test]
+    fn a_min_conf_above_u32_max_is_compared_with_the_true_count() {
+        assert_eq!(resolve_under_the_deepest_chain(1 << 32), (2, u32::MAX));
+        assert_eq!(resolve_under_the_deepest_chain((1 << 32) + 1), (1, 0));
+    }
+
+    /// The largest `minConf`, 2^53 - 1, is one no chain can reach: every
+    /// signal is skipped and the DID resolves to version 1.
+    #[test]
+    fn a_min_conf_no_chain_can_reach_resolves_version_1() {
+        assert_eq!(resolve_under_the_deepest_chain((1 << 53) - 1), (1, 0));
+    }
+
     /// `minConf: 1` applies a signal in the tip block itself (one
     /// confirmation), which the default would skip. The same chain, the same
     /// tip; only the option differs.
@@ -9395,7 +9584,7 @@ mod tests {
         let (initial, update1, _update2) = chained_two_updates();
         let tip = 100;
 
-        for (min_conf, expected_version) in [(None, 1), (Some(NonZeroU32::MIN), 2)] {
+        for (min_conf, expected_version) in [(None, 1), (MinConf::new(1), 2)] {
             let tx = confirmed_signal_tx(
                 update1.json_document_hash(),
                 tip,
@@ -9458,7 +9647,7 @@ mod tests {
             let options = ResolutionOptions {
                 sidecar_data: Some(SidecarData::new(None, vec![update1.clone()], None, None)),
                 chain_tip_height: Some(tip),
-                min_conf: Some(NonZeroU32::MIN),
+                min_conf: MinConf::new(1),
                 ..test_options()
             };
             let resolver = Resolver::new(initial.clone(), options).expect("the options are valid");
@@ -9804,7 +9993,7 @@ mod tests {
         // object verbatim plus the captured tip. Every drive below differs ONLY
         // in its target condition, so a bound cannot silently be testing a
         // different resolution.
-        let make_options = |version_id: Option<NonZeroU64>, version_time: Option<DateTime<Utc>>| {
+        let make_options = |version_id: Option<VersionId>, version_time: Option<VersionTime>| {
             let sidecar = SidecarData::from_json_value(sidecar_json.clone())
                 .unwrap_or_else(|e| panic!("{id}: the fixture's sidecar must parse: {e}"));
             ResolutionOptions {
@@ -9992,7 +10181,7 @@ mod tests {
         // any tuple is applied and before any block is requested, so the walk
         // ends after exactly that one round.
         let (v1, v1_rounds) =
-            drive_capture_rounds(resolver_for(Some(NonZeroU64::MIN), None), &f, id);
+            drive_capture_rounds(resolver_for(Some(requested_version(1)), None), &f, id);
         let v1 = v1.unwrap_or_else(|e| panic!("{id}: the versionId = 1 bound must resolve: {e}"));
         assert_eq!(
             v1_rounds.len(),
@@ -10017,11 +10206,8 @@ mod tests {
         );
 
         // --- versionId = 2 and 3: the walk stops in the MIDDLE ----------------
-        let (v2, v2_rounds) = drive_capture_rounds(
-            resolver_for(Some(NonZeroU64::new(2).expect("2 is non-zero")), None),
-            &f,
-            id,
-        );
+        let (v2, v2_rounds) =
+            drive_capture_rounds(resolver_for(Some(requested_version(2)), None), &f, id);
         let v2 = v2.unwrap_or_else(|e| panic!("{id}: the versionId = 2 bound must resolve: {e}"));
         let v2_json = resolved_document_json(&v2.document, id);
         assert!(
@@ -10035,11 +10221,8 @@ mod tests {
             "{id}: the versionId = 2 bound must stop after the first applied update"
         );
 
-        let (v3, _v3_rounds) = drive_capture_rounds(
-            resolver_for(Some(NonZeroU64::new(3).expect("3 is non-zero")), None),
-            &f,
-            id,
-        );
+        let (v3, _v3_rounds) =
+            drive_capture_rounds(resolver_for(Some(requested_version(3)), None), &f, id);
         let v3 = v3.unwrap_or_else(|e| panic!("{id}: the versionId = 3 bound must resolve: {e}"));
         let v3_json = resolved_document_json(&v3.document, id);
         assert_eq!(
@@ -10377,8 +10560,8 @@ mod tests {
 
     /// A resolver over the regtest k1 qgpakaw4 document whose sidecar's
     /// `smtProofs` is `smt_proofs` (proof JSON, in sidecar order), read
-    /// through `SidecarData`: a proof whose `id` has non-zero pad bits is
-    /// counted as ignored.
+    /// through `SidecarData`: a proof whose `id` does not decode is counted as
+    /// ignored.
     fn resolver_with_smt_proofs(smt_proofs: Vec<serde_json::Value>) -> Resolver {
         resolver_with(
             SidecarData::from_json_value(serde_json::json!({ "smtProofs": smt_proofs }))
@@ -10478,8 +10661,8 @@ mod tests {
         assert_eq!(resolver.first_content_round(&[signal]), Vec::new());
     }
 
-    /// With only proofs ignored for non-zero pad bits in their `id`
-    /// (did-btcr2/src/operations/resolve.md:82), the root has no proof and
+    /// With only proofs ignored because their `id` does not decode
+    /// (did-btcr2/src/operations/resolve.md:80-82), the root has no proof and
     /// the detail counts the ignored ones, in the singular for one.
     #[test]
     fn an_smt_root_whose_proofs_were_ignored_counts_them() {
@@ -10495,7 +10678,7 @@ mod tests {
             Err((
                 ErrorCode::MissingUpdateData,
                 format!(
-                    "smt_root={hex}: no SMT Proof in the sidecar has this id; 1 proof in the sidecar was ignored because its id has non-zero pad bits"
+                    "smt_root={hex}: no SMT Proof in the sidecar has this id; 1 proof in the sidecar was ignored because its id does not decode"
                 )
             ))
         );
@@ -10510,7 +10693,7 @@ mod tests {
             Err((
                 ErrorCode::MissingUpdateData,
                 format!(
-                    "smt_root={hex}: no SMT Proof in the sidecar has this id; 2 proofs in the sidecar were ignored because their id has non-zero pad bits"
+                    "smt_root={hex}: no SMT Proof in the sidecar has this id; 2 proofs in the sidecar were ignored because their id does not decode"
                 )
             ))
         );
@@ -10662,6 +10845,157 @@ mod tests {
             );
             let cause = assert_keeps_cause::<SmtVerifyError>(&err);
             assert!(expected(cause), "{case}: unexpected cause {cause:?}");
+        }
+    }
+
+    /// An `smtProofs` entry whose `id` does not decode cannot be found under
+    /// any root (did-btcr2/src/operations/resolve.md:80-82), so the resolver
+    /// ignores it: alone it leaves the signal's root with no proof,
+    /// `MISSING_UPDATE_DATA` with the entry counted, and beside the DID's
+    /// proof, in either order, it changes nothing.
+    #[test]
+    fn an_smt_proof_whose_id_does_not_decode_is_ignored() {
+        let did = qgpakaw4_did();
+        let tree = honest_cohort(&did, Some(&HONEST_UPDATE_ID));
+        let root = tree.root_hash();
+        let honest = tree.proof(&did);
+        for (name, entry) in proofs_whose_id_does_not_decode(&honest) {
+            assert_eq!(
+                smt_outcome(&mut resolver_with_smt_proofs(vec![entry.clone()]), root),
+                Err((
+                    ErrorCode::MissingUpdateData,
+                    format!(
+                        "smt_root={}: no SMT Proof in the sidecar has this id; 1 proof in the sidecar was ignored because its id does not decode",
+                        hex::encode(root.as_bytes())
+                    )
+                )),
+                "{name}: alone"
+            );
+            for proofs in [
+                vec![entry.clone(), honest.clone()],
+                vec![honest.clone(), entry],
+            ] {
+                assert_eq!(
+                    smt_outcome(&mut resolver_with_smt_proofs(proofs.clone()), root),
+                    Ok(Announced::Update(Sha256Hash::from(HONEST_UPDATE_ID))),
+                    "{name}: beside the DID's proof: {proofs:?}"
+                );
+            }
+        }
+    }
+
+    /// A proof whose `id` decodes to the signal's root and that has another
+    /// fault is a proof under that root that does not verify:
+    /// `INVALID_SIGNAL_DATA` (did-btcr2/src/operations/resolve.md:181) with
+    /// the fault as the cause. Beside another proof that does not verify, it
+    /// is counted and the first one's failure is the cause.
+    #[test]
+    fn a_malformed_smt_proof_is_invalid_signal_data_when_signalled() {
+        let did = qgpakaw4_did();
+        let tree = honest_cohort(&did, Some(&HONEST_UPDATE_ID));
+        let root = tree.root_hash();
+        let hex = hex::encode(root.as_bytes());
+        let other = tree.proof(&external_did(COHORT_SEEDS[0]));
+        let malformed = malformed_proofs(&tree.proof(&did));
+        let not_base64url = malformed
+            .iter()
+            .filter(|(_, _, fault)| {
+                matches!(
+                    fault,
+                    SmtProofError::NotBase64url { .. } | SmtProofError::HashNotBase64url { .. }
+                )
+            })
+            .count();
+        assert_eq!(not_base64url, 4 * 3, "four members, three forms each");
+        let refusal = |proofs: Vec<serde_json::Value>| {
+            let mut resolver = resolver_with_smt_proofs(proofs);
+            let signal = beacon_signal(&resolver, BeaconType::SparseMerkleTree, root);
+            resolver.announced_update(&signal, &did, &HashMap::new())
+        };
+        for (name, proof, fault) in malformed {
+            let Err(err) = refusal(vec![proof.clone()]) else {
+                panic!("{name}: the only proof under the root is malformed");
+            };
+            assert_eq!(err.code(), ErrorCode::InvalidSignalData, "{name}: {err:?}");
+            assert_eq!(
+                err.detail(),
+                format!(
+                    "smt_root={hex}: the SMT Proof for this root does not verify for {}",
+                    did.encode()
+                ),
+                "{name}"
+            );
+            assert_eq!(assert_keeps_cause::<SmtProofError>(&err), &fault, "{name}");
+
+            let counted = format!(
+                "smt_root={hex}: none of the 2 SMT Proofs for this root verifies for {}; the first fails",
+                did.encode()
+            );
+            let Err(err) = refusal(vec![proof.clone(), other.clone()]) else {
+                panic!("{name}: neither proof verifies");
+            };
+            assert_eq!(err.code(), ErrorCode::InvalidSignalData, "{name}: {err:?}");
+            assert_eq!(err.detail(), counted, "{name}");
+            assert_eq!(assert_keeps_cause::<SmtProofError>(&err), &fault, "{name}");
+
+            let Err(err) = refusal(vec![other.clone(), proof]) else {
+                panic!("{name}: neither proof verifies");
+            };
+            assert_eq!(err.code(), ErrorCode::InvalidSignalData, "{name}: {err:?}");
+            assert_eq!(err.detail(), counted, "{name}");
+            assert_eq!(
+                assert_keeps_cause::<SmtVerifyError>(&err),
+                &SmtVerifyError::RootMismatch,
+                "{name}"
+            );
+        }
+    }
+
+    /// A malformed proof under the signal's root does not stop the DID's own
+    /// proof beside it, in either order
+    /// (did-btcr2/src/operations/resolve.md:64).
+    #[test]
+    fn a_malformed_smt_proof_beside_a_verifying_one_has_no_effect() {
+        let did = qgpakaw4_did();
+        let tree = honest_cohort(&did, Some(&HONEST_UPDATE_ID));
+        let honest = tree.proof(&did);
+        for (name, proof, _) in malformed_proofs(&honest) {
+            for (order, proofs) in [
+                ("before", vec![proof.clone(), honest.clone()]),
+                ("after", vec![honest.clone(), proof]),
+            ] {
+                assert_eq!(
+                    smt_outcome(&mut resolver_with_smt_proofs(proofs), tree.root_hash()),
+                    Ok(Announced::Update(Sha256Hash::from(HONEST_UPDATE_ID))),
+                    "{name}: {order} the DID's proof"
+                );
+            }
+        }
+    }
+
+    /// A malformed proof under a root no signal carries has no effect
+    /// (did-btcr2/src/operations/resolve.md:64): the signalled root's proof
+    /// announces its update, and a signalled root with no proof is
+    /// `MISSING_UPDATE_DATA` with nothing counted as ignored.
+    #[test]
+    fn a_malformed_smt_proof_under_another_root_has_no_effect() {
+        let did = qgpakaw4_did();
+        let signalled = honest_cohort(&did, Some(&HONEST_UPDATE_ID));
+        let elsewhere = honest_cohort(&did, Some(&[0x0c; 32]));
+        let root = signalled.root_hash();
+        assert_ne!(root, elsewhere.root_hash());
+        for (name, proof, _) in malformed_proofs(&elsewhere.proof(&did)) {
+            let mut resolver = resolver_with_smt_proofs(vec![proof.clone(), signalled.proof(&did)]);
+            assert_eq!(
+                smt_outcome(&mut resolver, root),
+                Ok(Announced::Update(Sha256Hash::from(HONEST_UPDATE_ID))),
+                "{name}"
+            );
+            assert_eq!(
+                smt_outcome(&mut resolver_with_smt_proofs(vec![proof]), root),
+                Err((ErrorCode::MissingUpdateData, no_smt_proof_detail(root))),
+                "{name}: no proof under the signalled root"
+            );
         }
     }
 
@@ -10841,7 +11175,9 @@ mod tests {
     /// not asked for, and the walk raises the SMT signal's error, not a
     /// second round (did-btcr2/src/operations/resolve.md:152-167, :179-181).
     /// For each failing sidecar: no proof under the root, only another
-    /// cohort member's proof, the proof beside its `updateId`-only rewrite.
+    /// cohort member's proof, the proof beside its `updateId`-only rewrite,
+    /// only a malformed proof, only a proof ignored because its `id` does not
+    /// decode.
     #[test]
     fn the_first_content_round_stops_at_an_smt_signal_the_sidecar_shows_fails() {
         let did = qgpakaw4_did();
@@ -10862,8 +11198,18 @@ mod tests {
             ),
             (
                 "the proof and its updateId-only rewrite",
-                vec![honest, rewrite],
+                vec![honest.clone(), rewrite],
                 ErrorCode::InvalidSignalData,
+            ),
+            (
+                "only a malformed proof",
+                vec![with_proof_member(honest.clone(), "hashes", None)],
+                ErrorCode::InvalidSignalData,
+            ),
+            (
+                "only a proof whose id does not decode",
+                vec![with_proof_member(honest, "id", None)],
+                ErrorCode::MissingUpdateData,
             ),
         ];
         for (sidecar, proofs, code) in sidecars {
@@ -10947,6 +11293,220 @@ mod tests {
         assert_eq!(resolver.first_content_round(&[smt]), Vec::new());
     }
 
+    /// A Beacon Signal and the sidecar JSON that decides it with no content.
+    struct HeldSignal {
+        name: String,
+        sidecar: serde_json::Value,
+        beacon_type: BeaconType,
+        signal_bytes: Sha256Hash,
+        /// The code of the signal's error, when it fails.
+        code: ErrorCode,
+        /// How the detail of the signal's error begins, when it fails.
+        detail: String,
+    }
+
+    impl HeldSignal {
+        fn sidecar(&self) -> SidecarData {
+            SidecarData::from_json_value(self.sidecar.clone())
+                .unwrap_or_else(|e| panic!("{}: the sidecar parses: {e:?}", self.name))
+        }
+    }
+
+    /// For each Beacon Type, a signal that announces `update` for `did`, with
+    /// `update` in the sidecar: its hash as Signal Bytes, a CAS Announcement
+    /// naming it, and an SMT Proof naming it.
+    fn signals_naming_a_held_update(did: &Did, update: &serde_json::Value) -> Vec<HeldSignal> {
+        let hash = crate::jcs::hash(update).expect("the update hashes");
+        let did_text = did.encode().to_string();
+        let announcement = announcement_naming(&did_text, hash);
+        let tree = honest_cohort(did, Some(hash.as_bytes()));
+        [
+            (
+                BeaconType::Singleton,
+                hash,
+                serde_json::json!({ "updates": [update] }),
+            ),
+            (
+                BeaconType::Cas,
+                announcement.json_document_hash(),
+                serde_json::json!({ "updates": [update], "casUpdates": [announcement.as_ref()] }),
+            ),
+            (
+                BeaconType::SparseMerkleTree,
+                tree.root_hash(),
+                serde_json::json!({ "updates": [update], "smtProofs": [tree.proof(did)] }),
+            ),
+        ]
+        .into_iter()
+        .map(|(beacon_type, signal_bytes, sidecar)| HeldSignal {
+            name: format!("{beacon_type:?}"),
+            sidecar,
+            beacon_type,
+            signal_bytes,
+            code: ErrorCode::InvalidDidUpdate,
+            detail: format!("update_hash={}: ", hex::encode(hash.as_bytes())),
+        })
+        .collect()
+    }
+
+    /// Signals whose sidecar data alone makes them INVALID_DID_UPDATE for
+    /// `did`: of each Beacon Type, one per entry refused at the match
+    /// ([`entries_refused_at_the_match`] of `update`).
+    fn signals_the_sidecar_shows_fail(did: &Did, update: &Update) -> Vec<HeldSignal> {
+        entries_refused_at_the_match(update)
+            .into_iter()
+            .flat_map(|(entry, cause)| {
+                signals_naming_a_held_update(did, &entry)
+                    .into_iter()
+                    .map(move |case| HeldSignal {
+                        name: format!("{}: {cause}", case.name),
+                        ..case
+                    })
+            })
+            .collect()
+    }
+
+    /// The first content round over `case`'s signal, with a Singleton signal
+    /// of content the sidecar lacks in front of it (`0x07`) and one behind it
+    /// (`0x08`).
+    fn first_round_around(case: &HeldSignal) -> Vec<Sha256Hash> {
+        let resolver = resolver_with(case.sidecar(), TEST_CHAIN_TIP);
+        let signals = [
+            (BeaconType::Singleton, Sha256Hash::from([0x07; 32])),
+            (case.beacon_type, case.signal_bytes),
+            (BeaconType::Singleton, Sha256Hash::from([0x08; 32])),
+        ]
+        .map(|(beacon_type, bytes)| beacon_signal(&resolver, beacon_type, bytes));
+        resolver.first_content_round(&signals)
+    }
+
+    /// The first content round stops at a signal of any Beacon Type whose
+    /// held update is refused at the match: what stands in front of it is
+    /// asked for, what stands behind it is not, and the walk raises the
+    /// signal's own error (did-btcr2/src/operations/resolve.md:152-167).
+    #[test]
+    fn the_first_content_round_stops_at_a_signal_whose_held_update_is_refused() {
+        let did = qgpakaw4_did();
+        let (_initial, v2, _v3) = chained_two_updates();
+        for case in signals_the_sidecar_shows_fail(&did, &v2) {
+            assert_first_round_stops_at(&case);
+        }
+    }
+
+    /// The walk refuses `case`'s signal with its code and detail, and the first content round stops at it: what stands in front of it is
+    /// asked for, what stands behind it is not.
+    fn assert_first_round_stops_at(case: &HeldSignal) {
+        let name = &case.name;
+        let mut resolver = resolver_with(case.sidecar(), TEST_CHAIN_TIP);
+        let signal = beacon_signal(&resolver, case.beacon_type, case.signal_bytes);
+        let err = resolver
+            .process_beacon_signals(&unanswered_pass(vec![signal]), false)
+            .expect_err(name);
+        assert_eq!(err.code(), case.code, "{name}: {err:?}");
+        assert!(err.detail().starts_with(&case.detail), "{name}: {err:?}");
+
+        assert_eq!(
+            first_round_around(case),
+            vec![Sha256Hash::from([0x07; 32])],
+            "{name}"
+        );
+    }
+
+    /// A CAS signal announcing `announcement`, which the sidecar holds beside
+    /// `update`.
+    fn held_announcement_signal(
+        name: &str,
+        announcement: &serde_json::Value,
+        update: &Update,
+    ) -> HeldSignal {
+        let (hash, _) = as_content(announcement);
+        HeldSignal {
+            name: name.to_owned(),
+            sidecar: serde_json::json!({
+                "updates": [update.json],
+                "casUpdates": [announcement],
+            }),
+            beacon_type: BeaconType::Cas,
+            signal_bytes: hash,
+            code: ErrorCode::InvalidDidUpdate,
+            detail: format!("map_update_hash={}: ", hex::encode(hash.as_bytes())),
+        }
+    }
+
+    /// The first content round stops at a CAS signal whose held announcement
+    /// fails for the resolved DID, one that is not a JSON object included
+    /// (did-btcr2/src/operations/resolve.md:174). A
+    /// fault under another DID does not stop it.
+    #[test]
+    fn the_first_content_round_stops_at_a_held_announcement_that_fails() {
+        let did = qgpakaw4_did();
+        let (initial, v2, _v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        for (name, json, _) in malformed_announcements(&did, h2) {
+            assert_first_round_stops_at(&held_announcement_signal(name, &json, &v2));
+        }
+        for (name, entry, _) in malformed_entries(&initial.fields.id, h2) {
+            for json in [
+                serde_json::json!({ chained_did(&initial): entry }),
+                serde_json::json!({ chained_did(&initial): entry, did.encode(): h2 }),
+            ] {
+                assert_eq!(
+                    first_round_around(&held_announcement_signal(name, &json, &v2)),
+                    vec![Sha256Hash::from([0x07; 32]), Sha256Hash::from([0x08; 32])],
+                    "{json}"
+                );
+            }
+        }
+    }
+
+    /// A held update malformed only in a member read when it is applied does
+    /// not stop the first content round: whether the update is ever applied is
+    /// not known yet (resolve.md:184-242).
+    #[test]
+    fn the_first_content_round_goes_on_past_an_update_refused_only_when_applied() {
+        let did = qgpakaw4_did();
+        let (_initial, v2, _v3) = chained_two_updates();
+        for (fault, json) in with_each_apply_member_malformed(&v2) {
+            for case in signals_naming_a_held_update(&did, &json) {
+                let name = format!("{}: {fault}", case.name);
+                assert_eq!(
+                    first_round_around(&case),
+                    vec![Sha256Hash::from([0x07; 32]), Sha256Hash::from([0x08; 32])],
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    /// An update a held CAS Announcement names and the sidecar lacks does not
+    /// stop the first content round and is not in it: the second round asks
+    /// for it.
+    #[test]
+    fn an_update_a_held_announcement_names_waits_for_the_second_content_round() {
+        let did = qgpakaw4_did();
+        let update_hash = Sha256Hash::from([0x09; 32]);
+        let announcement = announcement_naming(did.encode(), update_hash);
+        let case = HeldSignal {
+            name: "a held announcement".to_owned(),
+            sidecar: serde_json::json!({ "casUpdates": [announcement.as_ref()] }),
+            beacon_type: BeaconType::Cas,
+            signal_bytes: announcement.json_document_hash(),
+            code: ErrorCode::InvalidDidUpdate,
+            detail: String::new(),
+        };
+        let mut resolver = resolver_with(case.sidecar(), TEST_CHAIN_TIP);
+        let signal = beacon_signal(&resolver, case.beacon_type, case.signal_bytes);
+        let second = resolver.process_beacon_signals(&unanswered_pass(vec![signal]), false);
+        assert!(
+            matches!(&second, Ok(Tuples::NeedUpdates(round)) if *round == [update_hash]),
+            "{second:?}"
+        );
+        assert_eq!(
+            first_round_around(&case),
+            vec![Sha256Hash::from([0x07; 32]), Sha256Hash::from([0x08; 32])]
+        );
+    }
+
     /// An SMT-named update the first content round asked and the caller left
     /// out is not available: the walk finds it in `pass.asked` and raises
     /// `MISSING_UPDATE_DATA` for it instead of asking a second round.
@@ -10978,7 +11538,7 @@ mod tests {
     fn an_smt_beacon_is_requested_like_a_singleton_beacon() {
         let (initial, _v2, _v3) = chained_two_updates();
         let addresses = chain_beacon_addresses(&initial);
-        for version_id in [None, Some(NonZeroU64::MIN)] {
+        for version_id in [None, Some(requested_version(1))] {
             let options = ResolutionOptions {
                 version_id,
                 ..test_options()
@@ -11020,7 +11580,7 @@ mod tests {
     fn a_cas_beacon_is_requested_like_a_singleton_beacon() {
         let (initial, _v2, _v3) = chained_two_updates();
         let addresses = chain_beacon_addresses(&initial);
-        for version_id in [None, Some(NonZeroU64::MIN)] {
+        for version_id in [None, Some(requested_version(1))] {
             let options = ResolutionOptions {
                 version_id,
                 ..test_options()
@@ -11090,7 +11650,7 @@ mod tests {
             (BeaconType::SparseMerkleTree, BeaconType::Cas),
         ];
         for (first, second) in pairs {
-            for version_id in [None, Some(NonZeroU64::MIN)] {
+            for version_id in [None, Some(requested_version(1))] {
                 let options = ResolutionOptions {
                     version_id,
                     ..test_options()
@@ -11371,7 +11931,7 @@ mod tests {
         let tx = confirmed_signal_tx(unknown, 100, 1_700_000_000, 0x51, &addresses[0]);
         let fixture = genesis_capture_fixture(&initial, vec![tx], Vec::new());
         let options = ResolutionOptions {
-            version_id: Some(NonZeroU64::MIN),
+            version_id: Some(requested_version(1)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -11407,7 +11967,7 @@ mod tests {
         let addresses = chain_beacon_addresses(&initial);
         let fixture = genesis_capture_fixture(&initial, Vec::new(), Vec::new());
         let options = ResolutionOptions {
-            version_id: Some(NonZeroU64::MIN),
+            version_id: Some(requested_version(1)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -11434,7 +11994,7 @@ mod tests {
         let fixture = genesis_capture_fixture(&initial, vec![tx], Vec::new());
         let options = ResolutionOptions {
             sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
-            version_id: Some(NonZeroU64::MIN),
+            version_id: Some(requested_version(1)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -11554,7 +12114,7 @@ mod tests {
         );
         let options = ResolutionOptions {
             sidecar_data: Some(SidecarData::new(None, vec![rotation], None, None)),
-            version_id: NonZeroU64::new(2),
+            version_id: Some(requested_version(2)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -11734,7 +12294,7 @@ mod tests {
         let fixture = genesis_capture_fixture(&initial, vec![tx], Vec::new());
         let options = ResolutionOptions {
             sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
-            version_id: NonZeroU64::new(2),
+            version_id: Some(requested_version(2)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -11873,7 +12433,7 @@ mod tests {
         );
         let options = ResolutionOptions {
             sidecar_data: Some(SidecarData::new(None, vec![v2, v3], None, None)),
-            version_id: NonZeroU64::new(2),
+            version_id: Some(requested_version(2)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -12940,7 +13500,7 @@ mod tests {
         let sidecar = SidecarData::new(None, vec![update_v2, update_v3, update_v4], None, None);
         let options = ResolutionOptions {
             sidecar_data: Some(sidecar),
-            version_time: Some(ts(t0 + 150)),
+            version_time: Some(version_time_at(t0 + 150)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -13028,7 +13588,7 @@ mod tests {
     /// A patch that REPLACES the first genesis beacon (A, `/service/0`) with a
     /// Singleton beacon at [`ROTATED_BEACON_ADDRESS`] (D): the beacon-set
     /// change under which A's later signals must be ignored (Process Next
-    /// Update step 4) while D's round is still forced.
+    /// Update step 5) while D's round is still forced.
     fn chain_beacon_replacement_patch(did: &crate::identifier::Did) -> json_patch::Patch {
         serde_json::from_value(serde_json::json!([
             {"op": "remove", "path": "/service/0"},
@@ -13316,7 +13876,7 @@ mod tests {
     }
 
     /// Under a `versionTime` bound, an ignored tuple is ignored BEFORE the
-    /// bound is evaluated (step 4 precedes step 5): v2 removes A in block
+    /// bound is evaluated (step 5 precedes step 6): v2 removes A in block
     /// `aa`; A's history announces v3 in block `bb`; both blocks are within
     /// the bound. v3 must NOT apply — not because of the bound (it is within
     /// it) but because A is gone — and the walk continues to its end.
@@ -13366,7 +13926,7 @@ mod tests {
         let sidecar = SidecarData::new(None, vec![update_v2, update_v3], None, None);
         let options = ResolutionOptions {
             sidecar_data: Some(sidecar),
-            version_time: Some(ts(t0 + 200)),
+            version_time: Some(version_time_at(t0 + 200)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -13399,7 +13959,7 @@ mod tests {
     /// A version gap on a REMOVED beacon is not a gap at all: v2 removes A
     /// and adds D; A's history announces v4 and nothing anywhere announces
     /// v3. Because A's tuple is ignored before its `targetVersionId` is
-    /// checked (step 4 precedes step 6), no LATE_PUBLISHING is raised and the
+    /// checked (step 5 precedes step 7), no LATE_PUBLISHING is raised and the
     /// document resolves at version 2. Contrast
     /// `a_genuine_version_gap_still_raises_late_publishing_after_a_rotation`,
     /// where the same gap on a beacon still declared IS late publishing.
@@ -15208,7 +15768,7 @@ mod tests {
     /// Answer a signal announcing the SHA-256 of `bytes` with `bytes`, so
     /// the raw hash check passes and what follows is judged, and return the
     /// error.
-    fn judged_content_error(bytes: &[u8]) -> (Sha256Hash, Btcr2Error) {
+    pub(crate) fn judged_content_error(bytes: &[u8]) -> (Sha256Hash, Btcr2Error) {
         let hash = sha256_of(bytes);
         let (result, rounds) = answer_one_signal(hash, bytes.to_vec());
         assert_eq!(rounds, vec![vec![hash]]);
@@ -15225,6 +15785,30 @@ mod tests {
             "the detail names the requested hash: {detail}"
         );
         assert!(detail.contains(phrase), "expected {phrase:?} in: {detail}");
+    }
+
+    /// Asserts `err` is the refusal at Apply of the announced update `json`:
+    /// the hash that names it, the full parser's reason as the cause, and the
+    /// text of both in the rendered detail.
+    fn assert_refused_when_applied(json: &serde_json::Value, err: &Btcr2Error, label: &str) {
+        let hash = crate::jcs::hash(json).expect("the update hashes");
+        assert_invalid_did_update(hash, err, "the update is invalid");
+        let parser = Update::from_json_value(json.clone()).expect_err(label);
+        // The parser gives a patch over the limit in its detail, any other
+        // reason as its source.
+        let reason = parser.rendered_detail();
+        let reason = reason
+            .strip_prefix("the update is invalid: ")
+            .unwrap_or(&reason);
+        assert_eq!(
+            err.rendered_detail(),
+            format!(
+                "update_hash={}: the update is invalid: {reason}",
+                hex::encode(hash.as_bytes())
+            ),
+            "{label}"
+        );
+        assert!(std::error::Error::source(err).is_some(), "{label}: {err:?}");
     }
 
     /// An update the caller supplies resolves exactly as the same update in
@@ -15342,7 +15926,7 @@ mod tests {
     /// `INVALID_DID_UPDATE`.
     #[test]
     fn an_answered_update_that_is_not_a_json_object_is_invalid_did_update() {
-        let (_hash, err) = judged_content_error(b"[1]");
+        let (hash, err) = judged_content_error(b"[1]");
         assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
         assert!(
             matches!(
@@ -15353,11 +15937,687 @@ mod tests {
         );
         assert_eq!(
             err.rendered_detail(),
-            "the update is invalid: the update is not a JSON object"
+            format!(
+                "update_hash={}: the update is invalid: the update is not a JSON object",
+                hex::encode(hash.as_bytes())
+            )
         );
 
         let (hash, err) = judged_content_error(b"[9007199254740993]");
         assert_invalid_did_update(hash, &err, "is not I-JSON");
+    }
+
+    /// `update` with one member the resolver reads only at Apply malformed, a
+    /// named row per fault, each label starting with its member. The full parser
+    /// refuses every row.
+    fn with_each_apply_member_malformed(update: &Update) -> Vec<(&'static str, serde_json::Value)> {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+        let operation = serde_json::json!({"op": "test", "path": "/id", "value": 1});
+        let too_many = vec![operation; crate::limits::MAX_PATCH_OPERATIONS + 1];
+        let short_hash = URL_SAFE_NO_PAD.encode([0x5a; 31]);
+        let mut unsigned_proof = update.json["proof"].clone();
+        unsigned_proof
+            .as_object_mut()
+            .expect("a proof is an object")
+            .remove("proofValue")
+            .expect("a signed update's proof has a proofValue");
+        [
+            ("sourceHash", "sourceHash", serde_json::json!("not a hash=")),
+            ("targetHash", "targetHash", serde_json::json!(7)),
+            ("proof", "proof", serde_json::json!({})),
+            ("patch", "patch", serde_json::json!({"op": "remove"})),
+            ("patch over the limit", "patch", serde_json::json!(too_many)),
+            (
+                "sourceHash not a string",
+                "sourceHash",
+                serde_json::json!(7),
+            ),
+            (
+                "targetHash of 31 bytes",
+                "targetHash",
+                serde_json::json!(short_hash),
+            ),
+            ("proof without proofValue", "proof", unsigned_proof),
+            (
+                "patch with an array-form operation",
+                "patch",
+                serde_json::json!([["remove", "/service/0"]]),
+            ),
+        ]
+        .into_iter()
+        .map(|(label, member, malformed)| {
+            let mut json = update.json.clone();
+            json[member] = malformed;
+            Update::from_json_value(json.clone())
+                .expect_err("the full parser refuses the malformed member");
+            (label, json)
+        })
+        .collect()
+    }
+
+    /// `json`'s JSON Document Hash and the JCS bytes a content store holds
+    /// under it.
+    fn as_content(json: &serde_json::Value) -> (Sha256Hash, Vec<u8>) {
+        let bytes = crate::jcs::canonicalize(json)
+            .expect("the update canonicalizes")
+            .into_bytes();
+        (sha256_of(&bytes), bytes)
+    }
+
+    /// Where a resolution finds an update: both origins behave alike.
+    #[derive(Clone, Copy, Debug)]
+    enum Origin {
+        Sidecar,
+        Content,
+    }
+
+    /// Resolve `initial` under `options` with one confirmed signal of a
+    /// Singleton beacon per `(beacon index, update, block height)`, each in
+    /// its own block. The sidecar holds every update except the last, which
+    /// comes from `origin`; one from content is asked for alone, in one round.
+    /// Returns the result and the heights of the blocks requested; a block's
+    /// mediantime is `1_700_000_000` plus its height.
+    fn resolve_with_last_update_from(
+        origin: Origin,
+        initial: &InitialDocument,
+        options: ResolutionOptions,
+        signals: &[(usize, &serde_json::Value, u32)],
+    ) -> (Result<ResolutionResult, Btcr2Error>, Vec<u32>) {
+        let mut updates: Vec<&serde_json::Value> =
+            signals.iter().map(|(_, json, _)| *json).collect();
+        let mut content = HashMap::new();
+        let mut expected_rounds = Vec::new();
+        if let Origin::Content = origin {
+            let (hash, bytes) = as_content(updates.pop().expect("a last update"));
+            content.insert(hash, bytes);
+            expected_rounds.push(vec![hash]);
+        }
+        let sidecar = SidecarData::from_json_value(serde_json::json!({ "updates": updates }))
+            .expect("the sidecar parses");
+        let options = ResolutionOptions {
+            sidecar_data: Some(sidecar),
+            ..options
+        };
+        let resolver = Resolver::new(initial.clone(), options).expect("the options are valid");
+
+        let addresses = chain_beacon_addresses(initial);
+        let mut histories: HashMap<String, Vec<Transaction>> = HashMap::new();
+        let mut heights = HashMap::new();
+        for (seed, &(index, json, height)) in (0x40u8..).zip(signals) {
+            let tx = confirmed_signal_tx_in_block(
+                as_content(json).0,
+                height,
+                1_700_000_000 + i64::from(height),
+                &format!("{seed:02x}").repeat(32),
+                seed,
+                &addresses[index],
+            );
+            heights.insert(block_hash_of(seed), height);
+            histories
+                .entry(addresses[index].clone())
+                .or_default()
+                .push(tx);
+        }
+        let mut requested = Vec::new();
+        let (result, rounds) = drive_histories_answering(resolver, histories, &content, |block| {
+            let height = heights[&block];
+            requested.push(height);
+            ts(1_700_000_000 + i64::from(height))
+        });
+        assert_eq!(rounds, expected_rounds, "{origin:?}: the content rounds");
+        requested.sort_unstable();
+        (result, requested)
+    }
+
+    /// `with` is the same resolution as `without`: document and metadata.
+    fn assert_same_resolution(with: &ResolutionResult, without: &ResolutionResult, label: &str) {
+        assert_eq!(with.document, without.document, "{label}");
+        assert_eq!(
+            serde_json::to_value(&with.document_metadata).expect("metadata serializes"),
+            serde_json::to_value(&without.document_metadata).expect("metadata serializes"),
+            "{label}"
+        );
+    }
+
+    /// An update whose `sourceHash` or `targetHash` is not base64url without
+    /// padding (an `=`, a symbol outside the alphabet, or pad bits that change
+    /// no byte: did-btcr2/src/data-structures.md:14-15) is INVALID_DID_UPDATE
+    /// when it is applied (resolve.md:230-242), from the sidecar and from
+    /// content, and has no effect in the sidecar when no signal announces it
+    /// (resolve.md:64).
+    #[test]
+    fn non_canonical_hashes_of_an_update_matter_only_when_applied() {
+        let (initial, v2, v3) = chained_two_updates();
+        let changed = |update: &Update| {
+            let mut rows = Vec::new();
+            for member in ["sourceHash", "targetHash"] {
+                let text = update.json[member].as_str().expect("a hash text");
+                for (form, text) in non_canonical_base64url(text) {
+                    let label = format!("{member} with {form}");
+                    let mut json = update.json.clone();
+                    json[member] = text.into();
+                    Update::from_json_value(json.clone()).expect_err(&label);
+                    rows.push((label, json));
+                }
+            }
+            assert_eq!(rows.len(), 6);
+            rows
+        };
+
+        for (label, json) in changed(&v2) {
+            for origin in [Origin::Sidecar, Origin::Content] {
+                let (result, _) = resolve_with_last_update_from(
+                    origin,
+                    &initial,
+                    test_options(),
+                    &[(0, &json, 100)],
+                );
+                let err = result.expect_err(&label);
+                assert_refused_when_applied(&json, &err, &format!("{label}, {origin:?}"));
+            }
+        }
+
+        let resolve = |updates: serde_json::Value| {
+            let sidecar = SidecarData::from_json_value(serde_json::json!({ "updates": updates }))
+                .expect("the sidecar parses");
+            resolve_with_announced(&initial, sidecar, v2.json_document_hash())
+                .expect("the announced v2 applies")
+        };
+        let without = resolve(serde_json::json!([v2.json]));
+        assert_eq!(without.document_metadata.version_id.get(), 2);
+        for (label, json) in changed(&v3) {
+            let with = resolve(serde_json::json!([json, v2.json]));
+            assert_same_resolution(&with, &without, &label);
+        }
+    }
+
+    /// A fetched update at the next version whose `sourceHash`, `targetHash`,
+    /// proof or patch is malformed is INVALID_DID_UPDATE with the update's hash
+    /// in the detail and the full parser's reason as the cause
+    /// (did-btcr2/src/operations/resolve.md:230-242).
+    #[test]
+    fn a_fetched_update_is_judged_member_by_member_when_applied() {
+        let (_initial, v2, _v3) = chained_two_updates();
+        for (label, json) in with_each_apply_member_malformed(&v2) {
+            let (_hash, err) = judged_content_error(&as_content(&json).1);
+            assert_refused_when_applied(&json, &err, label);
+        }
+    }
+
+    /// A sidecar update whose `sourceHash`, `targetHash`, proof or patch is
+    /// malformed has no effect when no signal announces it
+    /// (did-btcr2/src/operations/resolve.md:64): the DID resolves as without
+    /// the entry.
+    #[test]
+    fn an_unannounced_update_with_a_malformed_member_has_no_effect() {
+        let (initial, v2, v3) = chained_two_updates();
+        let resolve = |updates: serde_json::Value| {
+            let sidecar = SidecarData::from_json_value(serde_json::json!({ "updates": updates }))
+                .expect("the sidecar parses");
+            let (result, rounds) = drive_beacon_signals(
+                initial.clone(),
+                Some(sidecar),
+                &[],
+                &[(0, v2.json_document_hash(), 100)],
+                &HashMap::new(),
+            );
+            assert!(rounds.is_empty(), "{rounds:?}");
+            result.expect("the announced v2 applies")
+        };
+        let without = resolve(serde_json::json!([v2.json]));
+        assert_eq!(without.document_metadata.version_id.get(), 2);
+        for (label, json) in with_each_apply_member_malformed(&v3) {
+            let with = resolve(serde_json::json!([json, v2.json]));
+            assert_same_resolution(&with, &without, label);
+        }
+    }
+
+    /// Sidecar `updates` entries that are not updates a signal can announce:
+    /// not a JSON object, no readable `targetVersionId`, or an integer no
+    /// double holds. Each comes with the text its refusal's cause contains.
+    fn entries_refused_at_the_match(update: &Update) -> Vec<(serde_json::Value, &'static str)> {
+        let mut inexact = update.json.clone();
+        inexact["patch"][0]["value"] = serde_json::json!(9_007_199_254_740_993u64);
+        let mut text_version = update.json.clone();
+        text_version["targetVersionId"] = serde_json::json!("2");
+        vec![
+            (serde_json::json!(1), "the update is not a JSON object"),
+            (serde_json::json!(null), "the update is not a JSON object"),
+            (serde_json::json!("x"), "the update is not a JSON object"),
+            (serde_json::json!({}), "a member of the update is missing"),
+            (text_version, "a member of the update is missing"),
+            (inexact, "the integer 9007199254740993"),
+        ]
+    }
+
+    /// A sidecar `updates` entry that is not an update has no effect when no
+    /// signal announces it (did-btcr2/src/operations/resolve.md:64): the
+    /// sidecar parses and the DID resolves as without the entry.
+    #[test]
+    fn an_unannounced_malformed_update_has_no_effect() {
+        let (initial, v2, v3) = chained_two_updates();
+        let resolve = |updates: serde_json::Value| {
+            let sidecar = SidecarData::from_json_value(serde_json::json!({ "updates": updates }))
+                .expect("the sidecar parses");
+            resolve_with_announced(&initial, sidecar, v2.json_document_hash())
+                .expect("the announced v2 applies")
+        };
+        let without = resolve(serde_json::json!([v2.json]));
+        assert_eq!(without.document_metadata.version_id.get(), 2);
+        for (entry, _) in entries_refused_at_the_match(&v3) {
+            let with = resolve(serde_json::json!([entry, v2.json]));
+            assert_same_resolution(&with, &without, &entry.to_string());
+        }
+    }
+
+    /// The same entry announced by a signal is INVALID_DID_UPDATE at the match
+    /// (did-btcr2/src/operations/resolve.md:165), with the hash in the detail
+    /// and the parser's reason as the cause. An object that is not one, and a
+    /// `targetVersionId` that does not read, give the detail the same content
+    /// gives when it is fetched.
+    #[test]
+    fn an_announced_malformed_update_is_invalid_did_update() {
+        let (initial, v2, _v3) = chained_two_updates();
+        for (entry, cause) in entries_refused_at_the_match(&v2) {
+            let hash = crate::jcs::hash(&entry).expect("the entry hashes");
+            let sidecar = SidecarData::from_json_value(serde_json::json!({ "updates": [entry] }))
+                .expect("the sidecar parses");
+            let err = resolve_with_announced(&initial, sidecar, hash)
+                .expect_err("the announced entry is not an update");
+            assert_invalid_did_update(hash, &err, "the update is invalid");
+            let rendered = err.rendered_detail();
+            assert!(rendered.contains(cause), "{entry}: {rendered}");
+            if !rendered.contains("9007199254740993") {
+                let (fetched_hash, fetched) = judged_content_error(&as_content(&entry).1);
+                assert_eq!(fetched_hash, hash, "{entry}");
+                assert_eq!(rendered, fetched.rendered_detail(), "{entry}");
+            }
+        }
+    }
+
+    /// `2` and `2.0`, and 2^53 and 2^53 + 1, have one canonical form, so a
+    /// usable update and a refused entry can share a JSON Document Hash. The
+    /// usable one is found, whatever their order in the sidecar.
+    #[test]
+    fn a_usable_update_wins_a_hash_shared_with_a_refused_one() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let hash = v2.json_document_hash();
+        let mut fraction = v2.json.clone();
+        fraction["targetVersionId"] = serde_json::json!(2.0);
+        assert_eq!(crate::jcs::hash(&fraction).expect("it hashes"), hash);
+        let resolve = |updates: serde_json::Value| {
+            let sidecar = SidecarData::from_json_value(serde_json::json!({ "updates": updates }))
+                .expect("the sidecar parses");
+            resolve_with_announced(&initial, sidecar, hash)
+        };
+        for updates in [
+            serde_json::json!([v2.json, fraction]),
+            serde_json::json!([fraction, v2.json]),
+        ] {
+            let result = resolve(updates).expect("the usable update applies");
+            assert_eq!(result.document_metadata.version_id.get(), 2);
+        }
+        // Alone, each spelling of the shared form is refused the same way.
+        let mut marked = v2.json.clone();
+        marked["targetVersionId"] = serde_json::json!("@@");
+        for spelling in ["2.0", "2e0", "0.2e1"] {
+            let entry = marked.to_string().replace(r#""@@""#, spelling);
+            let sidecar = SidecarData::from_json_str(&format!(r#"{{"updates":[{entry}]}}"#))
+                .expect("the sidecar parses");
+            let err = resolve_with_announced(&initial, sidecar, hash).expect_err(spelling);
+            assert_invalid_did_update(hash, &err, "the update is invalid");
+            let rendered = err.rendered_detail();
+            assert!(
+                rendered.contains("a member of the update is missing or malformed"),
+                "{spelling}: {rendered}"
+            );
+        }
+    }
+
+    /// The same sidecar update announced at the next version is
+    /// INVALID_DID_UPDATE when it is applied, with the update's hash in the
+    /// detail and the full parser's reason as the cause, exactly as the same
+    /// update fetched by its hash is. An operation that is not an object keeps
+    /// its [`crate::PatchShapeError`] as the source, and a patch over the limit
+    /// its operation count in the detail.
+    #[test]
+    fn an_announced_update_with_a_malformed_member_is_invalid_did_update_when_applied() {
+        let (initial, v2, _v3) = chained_two_updates();
+        for (label, json) in with_each_apply_member_malformed(&v2) {
+            let (hash, bytes) = as_content(&json);
+            let sidecar =
+                SidecarData::from_json_value(serde_json::json!({ "updates": [json.clone()] }))
+                    .expect("the sidecar parses");
+            let (result, rounds) = drive_beacon_signals(
+                initial.clone(),
+                Some(sidecar),
+                &[],
+                &[(0, hash, 100)],
+                &HashMap::new(),
+            );
+            assert!(rounds.is_empty(), "{label}: {rounds:?}");
+            let err = result.expect_err("the malformed update is the next version");
+            assert_refused_when_applied(&json, &err, label);
+            if label == "patch over the limit" {
+                let rendered = err.rendered_detail();
+                assert!(
+                    rendered.ends_with("has 1001 operations; the limit is 1000"),
+                    "{rendered}"
+                );
+            }
+            if label == "patch with an array-form operation" {
+                assert_eq!(
+                    std::error::Error::source(&err)
+                        .and_then(|source| source.downcast_ref::<crate::PatchShapeError>()),
+                    Some(&crate::PatchShapeError::OperationNotObject { index: 0 }),
+                    "{err:?}"
+                );
+            }
+            let (_hash, fetched) = judged_content_error(&bytes);
+            assert_eq!(err.rendered_detail(), fetched.rendered_detail(), "{label}");
+        }
+    }
+
+    /// Run `check` on every malformed form of `update`
+    /// ([`with_each_apply_member_malformed`]), once from the sidecar and once
+    /// from content, with a label naming both.
+    fn for_each_malformed_form(
+        update: &Update,
+        mut check: impl FnMut(&str, Origin, &serde_json::Value),
+    ) {
+        let mut checked = 0;
+        for (fault, json) in with_each_apply_member_malformed(update) {
+            for origin in [Origin::Sidecar, Origin::Content] {
+                check(&format!("{fault}, {origin:?}"), origin, &json);
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 9 * 2, "nine faults over four members, two origins");
+    }
+
+    /// The next version (resolve.md:230-242): a malformed `sourceHash`,
+    /// `targetHash`, proof or patch is INVALID_DID_UPDATE. The tests below
+    /// place the same updates at every other step of the walk, where the fault
+    /// is never reached.
+    #[test]
+    fn a_malformed_update_fails_only_the_step_that_uses_it() {
+        let (initial, v2, v3) = chained_two_updates();
+        for_each_malformed_form(&v2, |label, origin, json| {
+            let signals = [(0, json, 100)];
+            let (result, _) =
+                resolve_with_last_update_from(origin, &initial, test_options(), &signals);
+            let err = result.expect_err(label);
+            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{label}: {err:?}");
+        });
+        for_each_malformed_form(&v3, |label, origin, json| {
+            let signals = [(0, &v2.json, 100), (0, json, 110)];
+            let (result, _) =
+                resolve_with_last_update_from(origin, &initial, test_options(), &signals);
+            let err = result.expect_err(label);
+            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{label}: {err:?}");
+        });
+    }
+
+    /// Announced by a beacon an earlier update removed (resolve.md:196), the
+    /// update is ignored: the DID resolves as without it. Announced by a
+    /// beacon the document still declares, the same update is refused.
+    #[test]
+    fn a_malformed_update_of_a_removed_beacon_is_ignored() {
+        let (initial, removal, v3) = chained_removal_then_one_more();
+        let resolve = |origin, signals: &[(usize, &serde_json::Value, u32)]| {
+            resolve_with_last_update_from(origin, &initial, test_options(), signals).0
+        };
+        let without = resolve(Origin::Sidecar, &[(1, &removal.json, 100)])
+            .expect("the removal applies on its own");
+        assert_eq!(without.document_metadata.version_id.get(), 2);
+        for_each_malformed_form(&v3, |label, origin, json| {
+            let ignored = resolve(origin, &[(1, &removal.json, 100), (0, json, 110)])
+                .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            assert_same_resolution(&ignored, &without, label);
+            let err = resolve(origin, &[(1, &removal.json, 100), (1, json, 110)]).expect_err(label);
+            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{label}: {err:?}");
+        });
+    }
+
+    /// Announced for a version past the deactivated one (resolve.md:190), the
+    /// update is dropped like any other, and the DID resolves deactivated.
+    #[test]
+    fn a_malformed_update_past_a_deactivation_is_dropped() {
+        let (_initial, _v2, v3) = chained_two_updates();
+        for_each_malformed_form(&v3, |label, origin, json| {
+            let result = resolve_deactivation_then(origin, json)
+                .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            assert!(result.document_metadata.deactivated, "{label}");
+            assert_eq!(result.document_metadata.version_id.get(), 2, "{label}");
+        });
+    }
+
+    /// Announced in a block after `versionTime` (resolve.md:197-201), the
+    /// update is not applied, so the DID resolves at the version before it.
+    /// Its block's mediantime is asked for: the comparison needs it. The
+    /// specification goes on with the later history after step 6; this
+    /// resolver stops there (see the `versionTime` gate in `apply_signals`).
+    #[test]
+    fn a_malformed_update_after_version_time_is_not_applied() {
+        let (initial, v2, v3) = chained_two_updates();
+        let options = || ResolutionOptions {
+            version_time: Some(version_time_at(1_700_000_100)),
+            ..test_options()
+        };
+        let (without, _) = resolve_with_last_update_from(
+            Origin::Sidecar,
+            &initial,
+            options(),
+            &[(0, &v2.json, 100)],
+        );
+        let without = without.expect("v2 is announced at versionTime");
+        assert_eq!(without.document_metadata.version_id.get(), 2);
+        for_each_malformed_form(&v3, |label, origin, json| {
+            let signals = [(0, &v2.json, 100), (0, json, 110)];
+            let (result, blocks) =
+                resolve_with_last_update_from(origin, &initial, options(), &signals);
+            let result = result.unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            assert_same_resolution(&result, &without, label);
+            assert_eq!(blocks, [100, 110], "{label}: the blocks asked for");
+        });
+    }
+
+    /// Announced for a version after the requested `versionId`
+    /// (resolve.md:186-189), the update is not applied and the DID resolves at
+    /// the requested version. The specification goes on with the later history
+    /// after step 1; this resolver stops there (see `at_requested_version`).
+    #[test]
+    fn a_malformed_update_after_the_requested_version_id_is_not_applied() {
+        let (initial, v2, v3) = chained_two_updates();
+        let options = || ResolutionOptions {
+            version_id: Some(requested_version(2)),
+            ..test_options()
+        };
+        let (without, _) = resolve_with_last_update_from(
+            Origin::Sidecar,
+            &initial,
+            options(),
+            &[(0, &v2.json, 100)],
+        );
+        let without = without.expect("the history reaches version 2");
+        assert_eq!(without.document_metadata.version_id.get(), 2);
+        for_each_malformed_form(&v3, |label, origin, json| {
+            let signals = [(0, &v2.json, 100), (0, json, 110)];
+            let (result, _) = resolve_with_last_update_from(origin, &initial, options(), &signals);
+            let result = result.unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            assert_same_resolution(&result, &without, label);
+        });
+    }
+
+    /// A copy of an update already applied goes to Confirm Duplicate Update
+    /// (resolve.md:221-227), which compares the updates without their proofs:
+    /// a changed `sourceHash`, `targetHash` or patch is LATE_PUBLISHING, and a
+    /// copy whose only fault is its proof is a true duplicate with no effect.
+    #[test]
+    fn a_malformed_copy_of_an_applied_update_is_judged_as_a_duplicate() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let resolve = |origin, signals: &[(usize, &serde_json::Value, u32)]| {
+            resolve_with_last_update_from(origin, &initial, test_options(), signals).0
+        };
+        let without = resolve(Origin::Sidecar, &[(0, &v2.json, 100)]).expect("v2 applies");
+        let mut true_duplicates = 0;
+        for_each_malformed_form(&v2, |label, origin, json| {
+            let result = resolve(origin, &[(0, &v2.json, 100), (0, json, 110)]);
+            if label.starts_with("proof") {
+                let result = result.unwrap_or_else(|e| panic!("{label}: {e:?}"));
+                assert_same_resolution(&result, &without, label);
+                true_duplicates += 1;
+            } else {
+                let err = result.expect_err(label);
+                assert_eq!(err.code(), ErrorCode::LatePublishing, "{label}: {err:?}");
+            }
+        });
+        assert_eq!(true_duplicates, 2 * 2, "two proof faults, two origins");
+    }
+
+    /// Announced with a version missing before it (resolve.md:217-218), the
+    /// update is LATE_PUBLISHING.
+    #[test]
+    fn a_malformed_update_after_a_version_gap_is_late_publishing() {
+        let (initial, _v2, v3) = chained_two_updates();
+        for_each_malformed_form(&v3, |label, origin, json| {
+            let signals = [(0, json, 100)];
+            let (result, _) =
+                resolve_with_last_update_from(origin, &initial, test_options(), &signals);
+            let err = result.expect_err(label);
+            assert_eq!(err.code(), ErrorCode::LatePublishing, "{label}: {err:?}");
+        });
+    }
+
+    /// A `targetVersionId` of 1 is INVALID_DID_UPDATE for being less than 2
+    /// (resolve.md:225), whichever other member is malformed.
+    #[test]
+    fn a_malformed_update_for_version_1_is_refused_for_its_version() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let mut version_1 = v2.json.clone();
+        version_1["targetVersionId"] = serde_json::json!(1);
+        let version_1 = Update::from_json_value(version_1).expect("the members read");
+        for_each_malformed_form(&version_1, |label, origin, json| {
+            let signals = [(0, json, 100)];
+            let (result, _) =
+                resolve_with_last_update_from(origin, &initial, test_options(), &signals);
+            let err = result.expect_err(label);
+            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{label}: {err:?}");
+            assert!(
+                err.detail().contains("must be at least 2"),
+                "{label}: {err:?}"
+            );
+        });
+    }
+
+    /// A fetched update whose `targetVersionId` does not read cannot be placed
+    /// among the tuples (resolve.md:195), so it is INVALID_DID_UPDATE at the
+    /// match, even announced by a beacon the document no longer declares.
+    #[test]
+    fn an_unreadable_target_version_id_is_refused_at_the_match() {
+        let (initial, removal, v3) = chained_removal_then_one_more();
+        let mut rows = Vec::new();
+        for value in [
+            serde_json::json!("3"),
+            serde_json::json!(0),
+            serde_json::json!(-3),
+            serde_json::Value::Null,
+        ] {
+            let mut json = v3.json.clone();
+            json["targetVersionId"] = value;
+            rows.push(json);
+        }
+        let mut missing = v3.json.clone();
+        missing
+            .as_object_mut()
+            .expect("an object")
+            .remove("targetVersionId");
+        rows.push(missing);
+        for json in rows {
+            let (hash, bytes) = as_content(&json);
+            let sidecar = SidecarData::new(None, vec![removal.clone()], None, None);
+            let (result, _rounds) = drive_beacon_signals(
+                initial.clone(),
+                Some(sidecar),
+                &[],
+                &[(1, removal.json_document_hash(), 100), (0, hash, 110)],
+                &HashMap::from([(hash, bytes)]),
+            );
+            let err = result.expect_err("the update has no place in the history");
+            assert_invalid_did_update(hash, &err, "the update is invalid");
+            assert!(std::error::Error::source(&err).is_some(), "{err:?}");
+        }
+
+        // `2.0` has the canonical form `2`, so text holding it never has the
+        // announced JSON Document Hash.
+        let (_initial, v2, _v3) = chained_two_updates();
+        let text = String::from_utf8(jcs_bytes(&v2)).expect("JCS is UTF-8");
+        let fraction = text.replace(r#""targetVersionId":2"#, r#""targetVersionId":2.0"#);
+        assert_ne!(text, fraction);
+        let (hash, err) = judged_content_error(fraction.as_bytes());
+        assert_invalid_did_update(hash, &err, "the JSON Document Hash");
+    }
+
+    /// The proof of a malformed update is not compared with its block's
+    /// mediantime, so its `expires` asks for no block. A `versionTime` still
+    /// does: the walk compares the block with it before the update would be
+    /// applied (resolve.md:197-206), and an update announced after it is not
+    /// judged.
+    #[test]
+    fn a_malformed_update_asks_for_no_block_time_unless_version_time_is_set() {
+        let (initial, update, _tx) = update_with_expires();
+        assert!(update.proof.inner.expires.is_some());
+        for (label, json) in with_each_apply_member_malformed(&update) {
+            let (hash, bytes) = as_content(&json);
+            let content = HashMap::from([(hash, bytes)]);
+            // The driver panics on a block request.
+            let (result, _rounds) =
+                drive_beacon_signals(initial.clone(), None, &[], &[(0, hash, 100)], &content);
+            let err = result.expect_err("the malformed update is the next version");
+            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{label}: {err:?}");
+
+            let resolve_with_mediantime = |mediantime: i64| {
+                let options = ResolutionOptions {
+                    version_time: Some(version_time_at(HEADER_TIME)),
+                    ..test_options()
+                };
+                let resolver =
+                    Resolver::new(initial.clone(), options).expect("the options are valid");
+                let ResolverState::Requests(next, requests) =
+                    resolver.resolve().expect("the beacons are scanned")
+                else {
+                    panic!("expected the first beacon round");
+                };
+                let tx = confirmed_signal_tx(
+                    hash,
+                    100,
+                    HEADER_TIME,
+                    0xd1,
+                    &chain_first_beacon(&initial),
+                );
+                let histories = history_under_first_request(&requests, vec![tx]);
+                let Ok(ResolverState::ContentRequests(next, _)) =
+                    next.process_responses(histories).resolve()
+                else {
+                    panic!("expected a content round for the update");
+                };
+                let Ok(ResolverState::BlockRequests(next, _)) =
+                    next.process_content(content.clone()).resolve()
+                else {
+                    panic!("{label}: expected a block request under versionTime");
+                };
+                let mediantimes = HashMap::from([(block_hash_of(0x00), ts(mediantime))]);
+                drive_after_block_times(next.process_block_times(mediantimes))
+            };
+            let result = resolve_with_mediantime(HEADER_TIME + 1)
+                .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            assert_eq!(result.document_metadata.version_id.get(), 1, "{label}");
+            let err = resolve_with_mediantime(HEADER_TIME)
+                .expect_err("announced in time, the update is applied");
+            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{label}: {err:?}");
+        }
     }
 
     /// The update's own JSON, pretty-printed: the raw hash matches the bytes,
@@ -15390,8 +16650,23 @@ mod tests {
     /// request is a test failure.
     fn drive_histories_answering_content(
         resolver: Resolver,
+        histories: HashMap<String, Vec<Transaction>>,
+        content: &HashMap<Sha256Hash, Vec<u8>>,
+    ) -> (Result<ResolutionResult, Btcr2Error>, Vec<Vec<Sha256Hash>>) {
+        drive_histories_answering(resolver, histories, content, |block| {
+            panic!(
+                "unexpected request for block {block}: no update in this test carries proof.expires"
+            )
+        })
+    }
+
+    /// [`drive_histories_answering_content`], answering each requested block
+    /// with `mediantime` of its hash.
+    fn drive_histories_answering(
+        resolver: Resolver,
         mut histories: HashMap<String, Vec<Transaction>>,
         content: &HashMap<Sha256Hash, Vec<u8>>,
+        mut mediantime: impl FnMut(BlockHash) -> DateTime<Utc>,
     ) -> (Result<ResolutionResult, Btcr2Error>, Vec<Vec<Sha256Hash>>) {
         let mut rounds = Vec::new();
         let mut state = match resolver.resolve() {
@@ -15421,8 +16696,21 @@ mod tests {
                     rounds.push(hashes);
                     next.process_content(answer)
                 }
-                ResolverState::BlockRequests(..) => {
-                    panic!("unexpected block request: no update in this test carries proof.expires")
+                ResolverState::BlockRequests(next, requests) => {
+                    let answers = requests
+                        .iter()
+                        .map(|req| {
+                            let block = block_hash_from_block_uri(req.uri())
+                                .parse()
+                                .expect("the request path carries a block hash");
+                            (block, mediantime(block))
+                        })
+                        .collect();
+                    state = match next.process_block_times(answers).resolve() {
+                        Ok(state) => state,
+                        Err(e) => return (Err(e), rounds),
+                    };
+                    continue;
                 }
             };
             state = match next.resolve() {
@@ -15673,6 +16961,24 @@ mod tests {
         drive_histories_answering_content(resolver, histories, content)
     }
 
+    /// Resolve `initial` with `sidecar` and one confirmed signal of its first
+    /// beacon announcing `hash`; no content is available.
+    pub(crate) fn resolve_with_announced(
+        initial: &InitialDocument,
+        sidecar: SidecarData,
+        hash: Sha256Hash,
+    ) -> Result<ResolutionResult, Btcr2Error> {
+        let (result, rounds) = drive_beacon_signals(
+            initial.clone(),
+            Some(sidecar),
+            &[],
+            &[(0, hash, 100)],
+            &HashMap::new(),
+        );
+        assert!(rounds.is_empty(), "the sidecar holds the hash: {rounds:?}");
+        result
+    }
+
     /// The DID `chained_two_updates` builds its documents for.
     fn chained_did(initial: &InitialDocument) -> String {
         initial.fields.id.encode().to_string()
@@ -15808,7 +17114,7 @@ mod tests {
     /// Answer a CAS signal carrying the SHA-256 of `bytes` with `bytes`, so
     /// the raw hash check passes and what follows is judged, and return the
     /// error.
-    fn judged_cas_content_error(bytes: &[u8]) -> (Sha256Hash, Btcr2Error) {
+    pub(crate) fn judged_cas_content_error(bytes: &[u8]) -> (Sha256Hash, Btcr2Error) {
         let hash = sha256_of(bytes);
         let (result, rounds) = answer_one_cas_signal(hash, bytes.to_vec());
         assert_eq!(rounds, vec![vec![hash]]);
@@ -16262,7 +17568,7 @@ mod tests {
         let announcement = announcement_naming(&chained_did(&initial), v2.json_document_hash());
         let pretty =
             serde_json::to_vec_pretty(announcement.as_ref()).expect("the announcement serializes");
-        let cases: [(&str, Vec<u8>, String); 6] = [
+        let mut cases: Vec<(&str, Vec<u8>, String)> = vec![
             ("not JSON", b"not json".to_vec(), "is not JSON".into()),
             (
                 "a repeated member name",
@@ -16280,11 +17586,6 @@ mod tests {
                 "is not a CAS Announcement".into(),
             ),
             (
-                "an object that is not an announcement",
-                br#"{"k":1}"#.to_vec(),
-                "is not a CAS Announcement".into(),
-            ),
-            (
                 "a JSON Document Hash that differs",
                 pretty,
                 format!(
@@ -16293,6 +17594,11 @@ mod tests {
                 ),
             ),
         ];
+        cases.extend(
+            malformed_announcements(&initial.fields.id, v2.json_document_hash())
+                .into_iter()
+                .map(|(name, json, _)| (name, as_content(&json).1, "CAS Announcement".to_string())),
+        );
         for (name, bytes, phrase) in cases {
             let (hash, err) = judged_cas_content_error(&bytes);
             assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{name}: {err:?}");
@@ -16314,41 +17620,229 @@ mod tests {
         assert!(err.detail().contains("`/a`"), "names the pointer: {err:?}");
     }
 
-    /// JSON that is not a CAS Announcement (data-structures.md:425-427), a
-    /// JSON array included (resolve.md:174), is INVALID_DID_UPDATE, keeping
-    /// the announcement's own refusal as its cause.
+    /// JSON that is not a CAS Announcement (data-structures.md:425-427), so
+    /// not a JSON object (resolve.md:174), is INVALID_DID_UPDATE, keeping the
+    /// announcement's own refusal as its cause.
     #[test]
     fn cas_content_that_is_not_an_announcement_is_invalid_did_update() {
-        use crate::aggregate::CasAnnouncementError;
-        use base64::Engine as _;
-        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-
-        let k = || "k".to_string();
-        let padded = format!("{}=", URL_SAFE_NO_PAD.encode([0u8; 32]));
-        let short = URL_SAFE_NO_PAD.encode([0u8; 31]);
-        let cases = [
-            (serde_json::json!([1]), CasAnnouncementError::NotAnObject),
-            (
-                serde_json::json!({"k": 1}),
-                CasAnnouncementError::NotAString { name: k() },
-            ),
-            (
-                serde_json::json!({ "k": padded }),
-                CasAnnouncementError::NotBase64url { name: k() },
-            ),
-            (
-                serde_json::json!({ "k": short }),
-                CasAnnouncementError::WrongLength { name: k(), len: 31 },
-            ),
-        ];
-        for (value, expected) in cases {
-            let bytes = crate::jcs::canonicalize(&value)
-                .expect("the case canonicalizes")
-                .into_bytes();
-            let (hash, err) = judged_cas_content_error(&bytes);
+        for value in [
+            serde_json::json!([1]),
+            serde_json::json!(1),
+            serde_json::json!(null),
+        ] {
+            let (hash, err) = judged_cas_content_error(&as_content(&value).1);
             assert_invalid_cas_announcement(hash, &err, "is not a CAS Announcement");
             let cause = crate::error::assert_keeps_cause::<CasAnnouncementError>(&err);
-            assert_eq!(*cause, expected, "{value}");
+            assert_eq!(*cause, CasAnnouncementError::NotAnObject, "{value}");
+        }
+    }
+
+    /// Values that are not an update hash, each named, with the refusal of an
+    /// entry of a CAS Announcement keyed by `did` that holds it. The three
+    /// base64url forms are of `update_hash`, so a lenient decoder would read
+    /// two of them as that hash.
+    fn malformed_entries(
+        did: &Did,
+        update_hash: Sha256Hash,
+    ) -> Vec<(&'static str, serde_json::Value, CasAnnouncementError)> {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let name = || did.encode().to_string();
+        let encode = |bytes: &[u8]| URL_SAFE_NO_PAD.encode(bytes);
+        let mut entries = vec![
+            (
+                "a number",
+                serde_json::json!(1),
+                CasAnnouncementError::NotAString { name: name() },
+            ),
+            (
+                "31 bytes",
+                encode(&update_hash.as_bytes()[..31]).into(),
+                CasAnnouncementError::WrongLength {
+                    name: name(),
+                    len: 31,
+                },
+            ),
+        ];
+        entries.extend(
+            non_canonical_base64url(&encode(update_hash.as_bytes())).map(|(form, text)| {
+                (
+                    form,
+                    text.into(),
+                    CasAnnouncementError::NotBase64url { name: name() },
+                )
+            }),
+        );
+        entries
+    }
+
+    /// The `casUpdates` entries, each named, that are INVALID_DID_UPDATE for
+    /// `did` when a signal announces them (resolve.md:174), with the refusal:
+    /// values that are not a JSON object, and the announcements whose entry for
+    /// `did` is malformed ([`malformed_entries`]).
+    fn malformed_announcements(
+        did: &Did,
+        update_hash: Sha256Hash,
+    ) -> Vec<(&'static str, serde_json::Value, CasAnnouncementError)> {
+        let not_objects = [
+            ("a number for the announcement", serde_json::json!(1)),
+            ("null for the announcement", serde_json::json!(null)),
+            ("an array for the announcement", serde_json::json!([])),
+        ]
+        .map(|(name, json)| (name, json, CasAnnouncementError::NotAnObject));
+        let bad_entries =
+            malformed_entries(did, update_hash)
+                .into_iter()
+                .map(|(name, entry, reason)| {
+                    (name, serde_json::json!({ did.encode(): entry }), reason)
+                });
+        not_objects.into_iter().chain(bad_entries).collect()
+    }
+
+    /// Announcements whose entry for another DID is malformed
+    /// ([`malformed_entries`]), each named, with the version `did` resolves to
+    /// when one is announced alone and `update_hash` is its version 2: one
+    /// half has no entry for `did`, the other names `update_hash` for it.
+    fn announcements_with_another_dids_bad_entry(
+        did: &Did,
+        update_hash: Sha256Hash,
+    ) -> Vec<(String, serde_json::Value, u64)> {
+        let other = qgpakaw4_did();
+        assert_ne!(did.encode(), other.encode());
+        malformed_entries(&other, update_hash)
+            .into_iter()
+            .flat_map(|(name, entry, _)| {
+                [
+                    (
+                        format!("{name}, no own entry"),
+                        serde_json::json!({ other.encode(): entry }),
+                        1,
+                    ),
+                    (
+                        format!("{name}, a good own entry"),
+                        serde_json::json!({ other.encode(): entry, did.encode(): update_hash }),
+                        2,
+                    ),
+                ]
+            })
+            .collect()
+    }
+
+    /// Resolve `initial`, its first beacon a CAS Beacon, with one signal
+    /// announcing `announcement`, which comes from `origin`, and `update` in
+    /// the sidecar.
+    fn resolve_with_announcement_from(
+        origin: Origin,
+        initial: &InitialDocument,
+        update: &Update,
+        announcement: &serde_json::Value,
+    ) -> Result<ResolutionResult, Btcr2Error> {
+        let (hash, bytes) = as_content(announcement);
+        let (cas_updates, content, expected_rounds) = match origin {
+            Origin::Sidecar => (vec![announcement], HashMap::new(), vec![]),
+            Origin::Content => (vec![], HashMap::from([(hash, bytes)]), vec![vec![hash]]),
+        };
+        let sidecar = SidecarData::from_json_value(serde_json::json!({
+            "updates": [update.json],
+            "casUpdates": cas_updates,
+        }))
+        .expect("the sidecar parses");
+        let (result, rounds) = drive_beacon_signals(
+            initial.clone(),
+            Some(sidecar),
+            &[(0, BeaconType::Cas)],
+            &[(0, hash, 100)],
+            &content,
+        );
+        assert_eq!(rounds, expected_rounds, "{origin:?}: the content rounds");
+        result
+    }
+
+    /// A fetched CAS Announcement is judged by the resolved DID's own entry
+    /// (did-btcr2/src/operations/resolve.md:174): another DID's malformed one
+    /// has no effect, whether or not the resolved DID has an entry.
+    #[test]
+    fn a_fetched_announcement_with_another_dids_bad_entry_resolves() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let did = initial.fields.id.clone();
+        let cases = announcements_with_another_dids_bad_entry(&did, v2.json_document_hash());
+        assert_eq!(cases.len(), 10);
+        for (name, json, version) in cases {
+            let result = resolve_with_announcement_from(Origin::Content, &initial, &v2, &json)
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert_eq!(result.document_metadata.version_id.get(), version, "{name}");
+        }
+    }
+
+    /// A CAS Announcement of the sidecar is judged by the resolved DID's own
+    /// entry (did-btcr2/src/operations/resolve.md:174): a value that is
+    /// refused there has no effect under another DID, whether or not the
+    /// resolved DID has an entry.
+    #[test]
+    fn a_sidecar_announcement_is_judged_by_the_resolved_dids_entry() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let did = initial.fields.id.clone();
+        let cases = announcements_with_another_dids_bad_entry(&did, v2.json_document_hash());
+        for (name, json, version) in cases {
+            let result = resolve_with_announcement_from(Origin::Sidecar, &initial, &v2, &json)
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert_eq!(result.document_metadata.version_id.get(), version, "{name}");
+
+            let other = qgpakaw4_did();
+            let own = serde_json::json!({ did.encode(): json[other.encode()] });
+            let err = resolve_with_announcement_from(Origin::Sidecar, &initial, &v2, &own)
+                .expect_err(&name);
+            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{name}: {err:?}");
+        }
+    }
+
+    /// A `casUpdates` entry that is not a JSON object, or whose entry for the
+    /// resolved DID is malformed, is INVALID_DID_UPDATE when a signal announces
+    /// it (did-btcr2/src/operations/resolve.md:174), with the reason as the
+    /// cause, and so is the same content fetched.
+    #[test]
+    fn a_signalled_malformed_announcement_is_invalid_did_update() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let cases = malformed_announcements(&initial.fields.id, v2.json_document_hash());
+        assert_eq!(cases.len(), 8);
+        for (name, json, reason) in cases {
+            for origin in [Origin::Sidecar, Origin::Content] {
+                let err =
+                    resolve_with_announcement_from(origin, &initial, &v2, &json).expect_err(name);
+                assert_invalid_cas_announcement(as_content(&json).0, &err, "CAS Announcement");
+                let cause = crate::error::assert_keeps_cause::<CasAnnouncementError>(&err);
+                assert_eq!(*cause, reason, "{name}, {origin:?}");
+            }
+        }
+    }
+
+    /// The same `casUpdates` entries, and those malformed for another DID, have
+    /// no effect when no signal announces them
+    /// (did-btcr2/src/operations/resolve.md:64): the DID resolves as without
+    /// them.
+    #[test]
+    fn an_unannounced_malformed_announcement_has_no_effect() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let did = initial.fields.id.clone();
+        let h2 = v2.json_document_hash();
+        let resolve = |cas_updates: serde_json::Value| {
+            let sidecar = SidecarData::from_json_value(serde_json::json!({
+                "updates": [v2.json],
+                "casUpdates": cas_updates,
+            }))
+            .expect("the sidecar parses");
+            resolve_with_announced(&initial, sidecar, h2).expect("the announced v2 applies")
+        };
+        let without = resolve(serde_json::json!([]));
+        assert_eq!(without.document_metadata.version_id.get(), 2);
+        let malformed = malformed_announcements(&did, h2)
+            .into_iter()
+            .map(|(name, json, _)| (name.to_owned(), json));
+        let others = announcements_with_another_dids_bad_entry(&did, h2)
+            .into_iter()
+            .map(|(name, json, _)| (name, json));
+        for (name, json) in malformed.chain(others) {
+            assert_same_resolution(&resolve(serde_json::json!([json])), &without, &name);
         }
     }
 
@@ -17007,7 +18501,7 @@ mod tests {
         assert_eq!(
             err.detail(),
             format!(
-                "{}; 1 proof in the sidecar was ignored because its id has non-zero pad bits",
+                "{}; 1 proof in the sidecar was ignored because its id does not decode",
                 no_smt_proof_detail(tree.root_hash())
             )
         );
@@ -17102,25 +18596,54 @@ mod tests {
 
     /// An SMT signal the sidecar shows fails stops the first content round:
     /// a Singleton signal judged after it, whose update is only in content,
-    /// has nothing fetched, and the resolution fails on the SMT root. No
-    /// content round is fetched for a tuple behind one already known to fail.
+    /// has nothing fetched, and the resolution fails on the SMT root, whether
+    /// the root has no proof, only a malformed one, or only one ignored because
+    /// its `id` does not decode. An update in front of it, only in content too,
+    /// is still asked for.
     #[test]
     fn a_failing_smt_signal_fetches_no_content_for_the_signals_behind_it() {
-        let (initial, v2, _v3) = chained_two_updates();
-        let h2 = v2.json_document_hash();
-        let root = honest_cohort(&initial.fields.id, Some(h2.as_bytes())).root_hash();
-
-        let (result, rounds) = drive_beacon_signals(
-            initial,
-            None,
-            &[(0, BeaconType::SparseMerkleTree)],
-            &[(0, root, 100), (1, h2, 110)],
-            &HashMap::from([(h2, jcs_bytes(&v2))]),
-        );
-        assert!(rounds.is_empty(), "no content round: {rounds:?}");
-        let err = result.expect_err("the SMT root has no proof");
-        assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
-        assert_eq!(err.detail(), no_smt_proof_detail(root));
+        let (initial, v2, v3) = chained_two_updates();
+        let did = &initial.fields.id;
+        let tree = honest_cohort(did, Some(v3.json_document_hash().as_bytes()));
+        let honest = tree.proof(did);
+        let root = tree.root_hash();
+        for (name, smt_proofs, code, detail) in [
+            (
+                "no proof under the root",
+                vec![],
+                ErrorCode::MissingUpdateData,
+                no_smt_proof_detail(root),
+            ),
+            (
+                "only a malformed proof",
+                vec![with_proof_member(honest.clone(), "hashes", None)],
+                ErrorCode::InvalidSignalData,
+                format!(
+                    "smt_root={}: the SMT Proof for this root does not verify for {}",
+                    hex::encode(root.as_bytes()),
+                    did.encode()
+                ),
+            ),
+            (
+                "only a proof whose id does not decode",
+                vec![with_proof_member(honest, "id", None)],
+                ErrorCode::MissingUpdateData,
+                format!(
+                    "{}; 1 proof in the sidecar was ignored because its id does not decode",
+                    no_smt_proof_detail(root)
+                ),
+            ),
+        ] {
+            let case = HeldSignal {
+                name: name.to_owned(),
+                sidecar: serde_json::json!({ "smtProofs": smt_proofs }),
+                beacon_type: BeaconType::SparseMerkleTree,
+                signal_bytes: root,
+                code,
+                detail,
+            };
+            assert_fetches_nothing_behind(&case, &initial, &v2, &v3);
+        }
     }
 
     /// A Singleton signal judged before a failing SMT signal still has its
@@ -17143,6 +18666,67 @@ mod tests {
         let err = result.expect_err("the SMT root has no proof");
         assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
         assert_eq!(err.detail(), no_smt_proof_detail(root));
+    }
+
+    /// A signal of any Beacon Type whose held update is refused at the match
+    /// decides the resolution before any content behind it is asked for, so a
+    /// content source that is down cannot hide its INVALID_DID_UPDATE: with
+    /// nothing in front no content round is asked, and with an update in front
+    /// that is only in content, that one alone is.
+    #[test]
+    fn a_refused_held_update_fetches_no_content_for_the_signals_behind_it() {
+        let (initial, v2, v3) = chained_two_updates();
+        for case in signals_the_sidecar_shows_fail(&initial.fields.id, &v3) {
+            assert_fetches_nothing_behind(&case, &initial, &v2, &v3);
+        }
+    }
+
+    /// The same for a CAS signal whose held announcement fails for the
+    /// resolved DID, one that is not a JSON object included
+    /// (did-btcr2/src/operations/resolve.md:174).
+    #[test]
+    fn a_failing_held_announcement_fetches_no_content_for_the_signals_behind_it() {
+        let (initial, v2, v3) = chained_two_updates();
+        let did = &initial.fields.id;
+        for (name, json, _) in malformed_announcements(did, v3.json_document_hash()) {
+            let case = HeldSignal {
+                sidecar: serde_json::json!({ "casUpdates": [json] }),
+                ..held_announcement_signal(name, &json, &v3)
+            };
+            assert_fetches_nothing_behind(&case, &initial, &v2, &v3);
+        }
+    }
+
+    /// Resolve `initial` with `case`'s signal and a later signal of `v3`,
+    /// which only content holds, first with nothing in front and then behind
+    /// a signal of `v2`, also only in content. Both end with `case`'s error; the first asks no content round, the second one
+    /// round, for `v2` alone.
+    fn assert_fetches_nothing_behind(
+        case: &HeldSignal,
+        initial: &InitialDocument,
+        v2: &Update,
+        v3: &Update,
+    ) {
+        let name = &case.name;
+        let (h2, h3) = (v2.json_document_hash(), v3.json_document_hash());
+        let content = HashMap::from([(h2, jcs_bytes(v2)), (h3, jcs_bytes(v3))]);
+        let failing = (1, case.signal_bytes, 110);
+        for (signals, expected_rounds) in [
+            (vec![failing, (2, h3, 120)], vec![]),
+            (vec![(0, h2, 100), failing, (2, h3, 120)], vec![vec![h2]]),
+        ] {
+            let (result, rounds) = drive_beacon_signals(
+                initial.clone(),
+                Some(case.sidecar()),
+                &[(1, case.beacon_type)],
+                &signals,
+                &content,
+            );
+            assert_eq!(rounds, expected_rounds, "{name}: the content rounds");
+            let err = result.expect_err(name);
+            assert_eq!(err.code(), case.code, "{name}: {err:?}");
+            assert!(err.detail().starts_with(&case.detail), "{name}: {err:?}");
+        }
     }
 
     /// A Singleton update the sidecar lacks and an update a sidecar SMT Proof

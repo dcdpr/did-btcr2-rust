@@ -24,8 +24,8 @@
   "edits": [
    {
     "file": "src/resolver.rs",
-    "old": "        signals.sort_by_cached_key(|s| {\n            (\n                s.update.target_version_id,\n                s.block_height,\n                txid_display_key(&s.txid),\n                s.beacon_address.to_string(),\n            )\n        });",
-    "new": "        signals.sort_by_cached_key(|s| {\n            std::cmp::Reverse((\n                s.update.target_version_id,\n                s.block_height,\n                txid_display_key(&s.txid),\n                s.beacon_address.to_string(),\n            ))\n        });"
+    "old": "        signals.sort_by_cached_key(|s| {\n            (\n                s.update.target_version_id(),\n                s.block_height,\n                txid_display_key(&s.txid),\n                s.beacon_address.to_string(),\n            )\n        });",
+    "new": "        signals.sort_by_cached_key(|s| {\n            std::cmp::Reverse((\n                s.update.target_version_id(),\n                s.block_height,\n                txid_display_key(&s.txid),\n                s.beacon_address.to_string(),\n            ))\n        });"
    }
   ],
   "tests": [
@@ -124,17 +124,12 @@
  {
   "row": "resolve.md:input-through-decode-and-sidecar",
   "label": "c",
-  "desc": "`src/document.rs` `SidecarData`'s builder `from_parts` and `rebuild_lookup_table`: the lookup table keyed by the unsigned update's hash instead of the signed update's JSON Document Hash",
+  "desc": "`src/document.rs` `build_update_lookup_table`: the sidecar's update lookup table keyed by the unsigned update's hash instead of the signed update's JSON Document Hash",
   "edits": [
    {
     "file": "src/document.rs",
-    "old": "let update_lookup_table = updates\n            .iter()\n            .map(|u| (u.json_document_hash(), u.clone()))",
-    "new": "let update_lookup_table = updates\n            .iter()\n            .map(|u| (UnsecuredUpdate::from(u).hash().expect(\"an unsigned update hashes\"), u.clone()))"
-   },
-   {
-    "file": "src/document.rs",
-    "old": "self.update_lookup_table = self\n            .updates\n            .iter()\n            .map(|u| (u.json_document_hash(), u.clone()))",
-    "new": "self.update_lookup_table = self\n            .updates\n            .iter()\n            .map(|u| (UnsecuredUpdate::from(u).hash().expect(\"an unsigned update hashes\"), u.clone()))"
+    "old": "        let Some(hash) = entry.json_document_hash() else {\n            continue;\n        };",
+    "new": "        let mut unsigned = entry.as_ref().clone();\n        if let Some(members) = unsigned.as_object_mut() {\n            members.remove(\"proof\");\n        }\n        let Ok(hash) = crate::jcs::hash(&unsigned) else {\n            continue;\n        };"
    }
   ],
   "tests": [
@@ -427,17 +422,12 @@
  {
   "row": "resolve.md:update-hash-compared-to-signal",
   "label": "a",
-  "desc": "`src/document.rs` `SidecarData`'s builder `from_parts` and `rebuild_lookup_table`: the lookup table keyed by the unsigned update's hash instead of the signed update's JSON Document Hash",
+  "desc": "`src/document.rs` `build_update_lookup_table`: the sidecar's update lookup table keyed by the unsigned update's hash instead of the signed update's JSON Document Hash",
   "edits": [
    {
     "file": "src/document.rs",
-    "old": "let update_lookup_table = updates\n            .iter()\n            .map(|u| (u.json_document_hash(), u.clone()))",
-    "new": "let update_lookup_table = updates\n            .iter()\n            .map(|u| (UnsecuredUpdate::from(u).hash().expect(\"an unsigned update hashes\"), u.clone()))"
-   },
-   {
-    "file": "src/document.rs",
-    "old": "self.update_lookup_table = self\n            .updates\n            .iter()\n            .map(|u| (u.json_document_hash(), u.clone()))",
-    "new": "self.update_lookup_table = self\n            .updates\n            .iter()\n            .map(|u| (UnsecuredUpdate::from(u).hash().expect(\"an unsigned update hashes\"), u.clone()))"
+    "old": "        let Some(hash) = entry.json_document_hash() else {\n            continue;\n        };",
+    "new": "        let mut unsigned = entry.as_ref().clone();\n        if let Some(members) = unsigned.as_object_mut() {\n            members.remove(\"proof\");\n        }\n        let Ok(hash) = crate::jcs::hash(&unsigned) else {\n            continue;\n        };"
    }
   ],
   "tests": [
@@ -452,7 +442,7 @@
   "edits": [
    {
     "file": "src/resolver.rs",
-    "old": "                return Err(Btcr2Error::late_publishing(format!(\n                    \"found targetVersionId {} while the current versionId is {}\",\n                    update.target_version_id, self.current_version_id\n                )));",
+    "old": "                return Err(Btcr2Error::late_publishing(format!(\n                    \"found targetVersionId {target_version_id} while the current versionId is {}\",\n                    self.current_version_id\n                )));",
     "new": "                continue;"
    }
   ],

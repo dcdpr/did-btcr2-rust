@@ -1,5 +1,6 @@
 use crate::error::Btcr2Error;
 use crate::identifier::{DidSyntax, HashTextError, Sha256Hash, decode_hash_text, parse_did_syntax};
+use crate::limits;
 use onlyerror::Error;
 use serde_json::Value;
 use std::fmt::Display;
@@ -37,7 +38,8 @@ pub(crate) enum JsonError {
     },
 
     /// A `controller` entry that does not conform to DID syntax (DID Core 1.1
-    /// §3.1: `did:` + a method name + `:` + a method-specific id).
+    /// §3.1: `did:` + a method name + `:` + a method-specific id). Holds the
+    /// entry as the message shows it, cut when it is long.
     #[error("controller `{0}` does not conform to DID syntax")]
     InvalidControllerDid(String),
 
@@ -207,7 +209,10 @@ pub(crate) fn controllers_from_object(value: &Value) -> Result<Vec<String>, Json
         if is_did_syntax(s) {
             Ok(s.to_owned())
         } else {
-            Err(JsonError::InvalidControllerDid(s.to_owned()))
+            Err(JsonError::InvalidControllerDid(limits::shown(
+                s,
+                limits::SHOWN_TEXT_CHARS,
+            )))
         }
     };
     match value.get("controller") {
@@ -251,7 +256,17 @@ mod tests {
         let mut trailing = text.clone();
         trailing.pop();
         trailing.push('B');
-        for bad in [format!("{text}="), format!("{}+", &text[..42]), trailing] {
+        // `trailing` changes the bytes too; this one differs in the pad bits
+        // alone.
+        let same_bytes = crate::test_support::smt::with_pad_bit(&text);
+        assert_eq!(same_bytes[..42], text[..42]);
+        assert_ne!(same_bytes, trailing);
+        for bad in [
+            format!("{text}="),
+            format!("{}+", &text[..42]),
+            trailing,
+            same_bytes,
+        ] {
             let err = hash_from_object(&json!({ "sourceHash": bad }), "sourceHash")
                 .expect_err("not base64url without padding");
             assert!(

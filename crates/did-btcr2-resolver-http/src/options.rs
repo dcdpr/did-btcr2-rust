@@ -1,18 +1,23 @@
 //! Query string or `POST` body -> resolution options.
 //!
 //! Three names are accepted, the three scalar options the core models:
-//! `versionId` (a positive integer), `versionTime` (an RFC 3339 timestamp,
-//! normalised to UTC) and `minConf` (a positive integer). Two further
-//! registered DID Resolution options are recognised but not implemented.
-//! `noCache` (DID Resolution §13.2) takes `true` or `false`: `false` is the
-//! spec's default — caching allowed — and is accepted as a no-op; `true` asks
-//! to bypass the response cache this resolver keeps, which it declines with
-//! `FEATURE_NOT_SUPPORTED`, the answer the spec requires of a resolver that
-//! denies resolution without caching; any other value is malformed, so
-//! `INVALID_OPTIONS`. Declining is not a control — the cache is a latency and
-//! upstream-quota optimisation, and an empty-body `POST` reaches the backend
-//! every time — it is simply an option the binding does not implement.
-//! `expandRelativeUrls` is not implemented for any value and is
+//! `versionId`, `versionTime` and `minConf`. The core's types
+//! ([`did_btcr2::options`]) are the only readers of their values, in the
+//! query and in the body, so both forms accept exactly what the did:btcr2
+//! specification does (data-structures.md:344-346): `versionId` is ASCII
+//! digits that do not start with `0`, at most 2^53 - 1; `minConf` follows the
+//! same rule, or in a body is a JSON number with an integer value;
+//! `versionTime` is `YYYY-MM-DDThh:mm:ssZ` and names a time that exists. Two
+//! further registered DID Resolution options are recognised but not
+//! implemented. `noCache` (DID Resolution §13.2) takes `true` or `false`:
+//! `false` is the spec's default — caching allowed — and is accepted as a
+//! no-op; `true` asks to bypass the response cache this resolver keeps, which
+//! it declines with `FEATURE_NOT_SUPPORTED`, the answer the spec requires of a
+//! resolver that denies resolution without caching; any other value is
+//! malformed, so `INVALID_OPTIONS`. Declining is not a control — the cache is
+//! a latency and upstream-quota optimisation, and an empty-body `POST` reaches
+//! the backend every time — it is simply an option the binding does not
+//! implement. `expandRelativeUrls` is not implemented for any value and is
 //! `FEATURE_NOT_SUPPORTED` outright.
 //!
 //! Every other name is rejected, not ignored: a silently dropped `versionld`
@@ -29,14 +34,24 @@
 //! deterministic 400 `INVALID_OPTIONS` into a 500.
 //!
 //! The body form ([`parse_body_options`]) takes the same names as members of
-//! one JSON object — `versionId` and `minConf` as a JSON number or a string
-//! of decimal digits, `versionTime` as a string, `noCache` as a boolean —
-//! plus `sidecar`, the did:btcr2 method option carrying spec-form sidecar
+//! one JSON object — `versionId` and `versionTime` as a string, `minConf` as a
+//! string or a JSON number, `noCache` as a boolean, and `null` for none of
+//! them — plus `sidecar`, the did:btcr2 method option carrying spec-form sidecar
 //! data. A body that is not a JSON object, or a `sidecar` that is not sidecar
-//! data, is `INVALID_OPTIONS`. The unknown-name rule reaches into `sidecar`
-//! too: its members are `genesisDocument`, `updates`, `casUpdates` and
-//! `smtProofs`, and any other is rejected — the core's deserialiser would
-//! ignore it, and a mis-keyed `update` would resolve without the updates.
+//! data, is `INVALID_OPTIONS`. The core alone decides what sidecar data is: a
+//! JSON object with no `null` member whose `updates`, `casUpdates` and
+//! `smtProofs`, when present, are arrays (data-structures.md:347). The
+//! unknown-name rule does not reach into `sidecar`: a member the
+//! specification does not define, `@context` included, is ignored unless it is
+//! `null`, so a mistyped `update` resolves as if the sidecar had no updates.
+//! What an entry of `updates` holds is not judged here either: one that is not
+//! an update has no effect until a signal announces it, and is then the
+//! resolution's `INVALID_DID_UPDATE`. The same holds for an entry of
+//! `casUpdates` that is not a CAS Announcement or whose value for the resolved
+//! DID is not an update hash. An entry of `smtProofs` whose `id` does not
+//! decode is ignored, and one with another fault is a proof that does not
+//! verify: `INVALID_SIGNAL_DATA` when a signal carries its root and no other
+//! proof under it verifies.
 //!
 //! A member given more than once is rejected as in the query form. The body
 //! is read member by member through a `Deserialize` over serde's `MapAccess`,
@@ -48,8 +63,8 @@
 //! an earlier one would hash and verify alike (RFC 8785 §3.1 and §5 require
 //! I-JSON, which has no repeated names, wherever JCS backs a signature). A
 //! repeat is `INVALID_OPTIONS` wherever it sits. In an option's value, in the
-//! sidecar envelope or under one of its `updates` it makes the options or the
-//! sidecar not parse, as any malformed update in a sidecar does. Under
+//! sidecar envelope or under one of its `updates` it refuses the request, even
+//! though an update is otherwise judged only when a signal announces it. Under
 //! `sidecar.genesisDocument` the document is not I-JSON, so its hash cannot
 //! vouch for it, and it is refused as a sidecar Genesis Document with the
 //! wrong hash is (did-btcr2 resolve.md:86, `INVALID_OPTIONS`).
@@ -58,30 +73,29 @@
 //!
 //! A body nested past the document depth bound (plus the levels a sidecar
 //! adds around a document) is refused before anything else, whatever its
-//! other faults and the order of its members, with the code of where the
-//! breach sits: `sidecar.updates` → `INVALID_DID_UPDATE`, the code the core
-//! gives an update that deep; `sidecar.genesisDocument` and anywhere else →
-//! `INVALID_OPTIONS`, as the core refuses sidecar text whose genesis
-//! document nests that deep, before its hash. Text nested past serde_json's
+//! other faults and the order of its members, as `INVALID_OPTIONS`, with a
+//! detail that names where the breach sits: the entry of `sidecar.updates`,
+//! `sidecar.genesisDocument`, or the body. The core refuses such sidecar text
+//! the same way, before any entry is judged. Text nested past serde_json's
 //! own limit cannot be parsed to find its other faults, so this order holds
-//! at every depth, and a client error can become a server-side code: a body
-//! with a bad `versionId` and a too-deep sidecar update answers 500
-//! `INVALID_DID_UPDATE`, not 400 `INVALID_OPTIONS`. Below that rung, a fault
+//! at every depth: a body with a bad `versionId` and a too-deep sidecar update
+//! is answered with the update's detail. Below that rung, a fault
 //! of the request wins over a repeat under `sidecar.genesisDocument`,
 //! whatever the order of the members (JSON object members are unordered,
 //! RFC 8259 §4). A repeat anywhere else is reported before any member is
 //! interpreted; a repeat under the genesis document only once every member
 //! has passed its checks. So a body that also carries a bad `versionId`, an
-//! unknown option, an unknown sidecar member, a declined option or a repeat
+//! unknown option, a `null` sidecar member, a declined option or a repeat
 //! elsewhere gets that answer, not the genesis document's.
 
 use std::collections::HashSet;
 use std::fmt;
-use std::num::{NonZeroU32, NonZeroU64};
+use std::str::FromStr;
 
 use did_btcr2::document::{ResolutionOptions, SidecarData};
 use did_btcr2::error::Btcr2Error;
 use did_btcr2::limits;
+use did_btcr2::options::{MinConf, VersionIdError, VersionTimeError};
 use serde::de::{self, Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
@@ -104,7 +118,6 @@ use crate::path::percent_decode;
 ///     match value {
 ///         OptionsError::Invalid(_) => 0,
 ///         OptionsError::Unsupported(_) => 1,
-///         OptionsError::InvalidUpdate(_) => 2,
 ///     }
 /// }
 /// ```
@@ -116,8 +129,7 @@ use crate::path::percent_decode;
 ///     match value {
 ///         OptionsError::Invalid(_) => 0,
 ///         OptionsError::Unsupported(_) => 1,
-///         OptionsError::InvalidUpdate(_) => 2,
-///         _ => 3,
+///         _ => 2,
 ///     }
 /// }
 /// ```
@@ -125,31 +137,47 @@ use crate::path::percent_decode;
 #[derive(Debug)]
 pub enum OptionsError {
     /// `INVALID_OPTIONS` — a malformed value, an unknown or duplicated name,
-    /// `accept` as a query parameter, or a sidecar genesis document that
-    /// repeats a member name (RFC 8785 §3.1) or nests past the document depth
-    /// bound: its hash cannot vouch for such a document, so it is refused as
-    /// a hash mismatch is.
+    /// `accept` as a query parameter, a body nested past the document depth
+    /// bound, or a sidecar genesis document that repeats a member name
+    /// (RFC 8785 §3.1): its hash cannot vouch for such a document, so it is
+    /// refused as a hash mismatch is.
     Invalid(Btcr2Error),
     /// `FEATURE_NOT_SUPPORTED` — a registered option this resolver does not
     /// implement.
     Unsupported(Btcr2Error),
-    /// `INVALID_DID_UPDATE` — a sidecar update nests past the document depth
-    /// bound: the code an applied update that deep gets. The detail names the
-    /// entry as the core does (`updates entry 2: …`).
-    InvalidUpdate(Btcr2Error),
 }
 
 impl OptionsError {
     /// The coded error this failure reports.
     pub fn error(&self) -> &Btcr2Error {
         match self {
-            Self::Invalid(e) | Self::Unsupported(e) | Self::InvalidUpdate(e) => e,
+            Self::Invalid(e) | Self::Unsupported(e) => e,
         }
     }
 }
 
 fn invalid(detail: String) -> OptionsError {
     OptionsError::Invalid(Btcr2Error::invalid_options(detail))
+}
+
+/// The refusal of an option value by the core type that holds it. The core's
+/// text states the option's rule and never the value, and it is the whole
+/// detail.
+fn refused(rule: impl fmt::Display) -> OptionsError {
+    invalid(rule.to_string())
+}
+
+/// An option the body carries as a JSON string, read by the core's parser of
+/// its text. `not_a_string` is the refusal of any other JSON type, `null`
+/// included.
+fn from_json_string<T>(value: &Value, not_a_string: T::Err) -> Result<T, OptionsError>
+where
+    T: FromStr<Err: fmt::Display>,
+{
+    match value {
+        Value::String(text) => text.parse().map_err(refused),
+        _ => Err(refused(not_a_string)),
+    }
 }
 
 fn unsupported(detail: String) -> OptionsError {
@@ -159,48 +187,29 @@ fn unsupported(detail: String) -> OptionsError {
 /// The most characters of a client-supplied name a rejection detail echoes.
 const SHOWN_NAME_CHARS: usize = 64;
 
-/// A client-supplied name as a detail shows it: at most [`SHOWN_NAME_CHARS`]
-/// characters, `…` appended when cut. A detail names the offending member so
-/// the client can find it, but a body at the limit can carry a member name a
-/// mebibyte long and the query form's names are bounded only by the request
-/// line; without the cut the error body would grow with the request.
+/// A client-supplied name as a detail shows it: [`limits::shown`] at
+/// [`SHOWN_NAME_CHARS`]. A detail names the offending member so the client can
+/// find it, but a body at the limit can carry a member name a mebibyte long and
+/// the query form's names are bounded only by the request line; without the
+/// cut the error body would grow with the request.
 fn shown(name: &str) -> String {
-    let mut shown: String = name.chars().take(SHOWN_NAME_CHARS).collect();
-    if name.chars().nth(SHOWN_NAME_CHARS).is_some() {
-        shown.push('…');
-    }
-    shown
+    limits::shown(name, SHOWN_NAME_CHARS)
 }
 
-/// A JSON Pointer as a detail shows it: at most [`SHOWN_NAME_CHARS`]
-/// characters, cut from the front with `…` before what is kept, so the last
-/// segment, the repeated member name, survives. [`shown`] keeps the front of a
-/// name instead.
+/// A JSON Pointer as a detail shows it: [`limits::shown_pointer`] at
+/// [`SHOWN_NAME_CHARS`], so the last segment, the repeated member name,
+/// survives.
 fn shown_pointer(pointer: &str) -> String {
-    let count = pointer.chars().count();
-    if count <= SHOWN_NAME_CHARS {
-        return pointer.to_string();
-    }
-    let tail: String = pointer.chars().skip(count - SHOWN_NAME_CHARS).collect();
-    format!("…{tail}")
+    limits::shown_pointer(pointer, SHOWN_NAME_CHARS)
 }
-
-/// The members of spec-form sidecar data, by their wire names — the exact set
-/// the core's `SidecarData` deserialiser reads (`did_btcr2::document`, the
-/// private `SidecarDataWire`). The core ignores any other member; the binding
-/// rejects it.
-const SIDECAR_MEMBERS: [&str; 4] = ["genesisDocument", "updates", "casUpdates", "smtProofs"];
 
 /// Parse the query string into the core's typed options. Accepted:
-/// `versionId` (a string of decimal digits, no sign, no point; positive),
-/// `versionTime` (RFC 3339, normalised to UTC), `minConf` (a string of
-/// decimal digits, no sign, no point; positive) — `versionId` and
-/// `versionTime` not together — and `noCache=false`, the default, which sets
-/// nothing. `noCache=true` and `expandRelativeUrls` are declined as
-/// unsupported features; a `noCache` value other than `true`/`false` is
-/// invalid, as is any other name, including `accept` (header-only in the
-/// HTTP binding). The integer grammar is the body form's `digits_to_u64`,
-/// so `+2`, `-1`, `1.0` and ` 1` are rejected in both forms alike.
+/// `versionId`, `versionTime` and `minConf`, each by the core type's text rule
+/// (see the module doc) — `versionId` and `versionTime` not together — and
+/// `noCache=false`, the default, which sets nothing. `noCache=true` and
+/// `expandRelativeUrls` are declined as unsupported features; a `noCache`
+/// value other than `true`/`false` is invalid, as is any other name, including
+/// `accept` (header-only in the HTTP binding). No refusal quotes the value.
 pub fn parse_options(query: Option<&str>) -> Result<ResolutionOptions, OptionsError> {
     let Some(query) = query.filter(|s| !s.is_empty()) else {
         return Ok(ResolutionOptions::default());
@@ -228,38 +237,9 @@ pub fn parse_options(query: Option<&str>) -> Result<ResolutionOptions, OptionsEr
             )));
         }
         match key.as_str() {
-            "versionId" => {
-                opts.version_id = Some(
-                    digits_to_u64(&value)
-                        .and_then(NonZeroU64::new)
-                        .ok_or_else(|| {
-                            invalid(format!(
-                                "versionId must be a positive integer, got `{value}`"
-                            ))
-                        })?,
-                );
-            }
-            "versionTime" => {
-                opts.version_time = Some(
-                    chrono::DateTime::parse_from_rfc3339(&value)
-                        .map(|t| t.with_timezone(&chrono::Utc))
-                        .map_err(|_| {
-                            invalid(format!(
-                                "versionTime must be an RFC 3339 timestamp, got `{value}`"
-                            ))
-                        })?,
-                );
-            }
-            "minConf" => {
-                opts.min_conf = Some(
-                    digits_to_u64(&value)
-                        .and_then(|n| u32::try_from(n).ok())
-                        .and_then(NonZeroU32::new)
-                        .ok_or_else(|| {
-                            invalid(format!("minConf must be a positive integer, got `{value}`"))
-                        })?,
-                );
-            }
+            "versionId" => opts.version_id = Some(value.parse().map_err(refused)?),
+            "versionTime" => opts.version_time = Some(value.parse().map_err(refused)?),
+            "minConf" => opts.min_conf = Some(value.parse().map_err(refused)?),
             "noCache" => match value.as_str() {
                 // The spec's default: caching is allowed. Nothing to set.
                 "false" => {}
@@ -269,10 +249,8 @@ pub fn parse_options(query: Option<&str>) -> Result<ResolutionOptions, OptionsEr
                             .to_string(),
                     ));
                 }
-                other => {
-                    return Err(invalid(format!(
-                        "noCache must be `true` or `false`, got `{other}`"
-                    )));
+                _ => {
+                    return Err(invalid("noCache must be `true` or `false`".to_string()));
                 }
             },
             "expandRelativeUrls" => {
@@ -383,15 +361,14 @@ pub struct BodyOptions {
 /// Parse a `POST` body — the DID Resolution §12.1 form: every option except
 /// `accept` as a member of one JSON object — into the core's options. The same
 /// names and rejections as [`parse_options`], plus the method option `sidecar`,
-/// whose value is spec-form sidecar data. `versionId` and `minConf` are taken
-/// as a JSON number or as a string of decimal digits (the query form and the
-/// spec's example body are string-valued; a client that mirrors either must
-/// not be turned away); `versionTime` is a string, `noCache` a boolean.
+/// whose value is spec-form sidecar data. `versionId` and `versionTime` are
+/// strings and `minConf` a string or a JSON number, by the core types' rules
+/// (see the module doc); `noCache` is a boolean.
 ///
 /// An empty or all-whitespace body is `{}`: every option unset. A body
 /// nested past the document depth bound (with the levels a sidecar adds) is
-/// refused first, whatever else it carries, with the code of where the breach
-/// sits (see the module doc). A member
+/// refused first, whatever else it carries, with a detail that names where the
+/// breach sits (see the module doc). A member
 /// given more than once is rejected, as in the query form; the members are
 /// read in document order and checked before any is interpreted, so the
 /// detail names the duplicate whatever else the body carries. A member
@@ -435,7 +412,7 @@ pub fn parse_body_options(body: &[u8]) -> Result<BodyOptions, OptionsError> {
                 }
                 None => "a sidecar update nests past the document depth bound".to_string(),
             };
-            OptionsError::InvalidUpdate(Btcr2Error::invalid_did_update(detail).with_source(depth))
+            OptionsError::Invalid(Btcr2Error::invalid_options(detail).with_source(depth))
         } else {
             OptionsError::Invalid(
                 Btcr2Error::invalid_options("the request body nests past the document depth bound")
@@ -482,42 +459,13 @@ pub fn parse_body_options(body: &[u8]) -> Result<BodyOptions, OptionsError> {
     for (key, value) in members {
         match key.as_str() {
             "versionId" => {
-                opts.version_id = Some(
-                    positive_integer(&value)
-                        .and_then(NonZeroU64::new)
-                        .ok_or_else(|| {
-                            invalid(
-                                "versionId must be a positive integer, as a JSON number or a string of decimal digits"
-                                    .to_string(),
-                            )
-                        })?,
-                );
+                opts.version_id = Some(from_json_string(&value, VersionIdError::Form)?);
             }
             "versionTime" => {
-                opts.version_time = Some(
-                    value
-                        .as_str()
-                        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                        .map(|t| t.with_timezone(&chrono::Utc))
-                        .ok_or_else(|| {
-                            invalid(
-                                "versionTime must be an RFC 3339 timestamp JSON string".to_string(),
-                            )
-                        })?,
-                );
+                opts.version_time = Some(from_json_string(&value, VersionTimeError::Form)?);
             }
             "minConf" => {
-                opts.min_conf = Some(
-                    positive_integer(&value)
-                        .and_then(|n| u32::try_from(n).ok())
-                        .and_then(NonZeroU32::new)
-                        .ok_or_else(|| {
-                            invalid(
-                                "minConf must be a positive integer, as a JSON number or a string of decimal digits"
-                                    .to_string(),
-                            )
-                        })?,
-                );
+                opts.min_conf = Some(MinConf::from_json_value(&value).map_err(refused)?);
             }
             "noCache" => match value {
                 // The spec's default: caching is allowed. Nothing to set.
@@ -546,24 +494,11 @@ pub fn parse_body_options(body: &[u8]) -> Result<BodyOptions, OptionsError> {
                 ));
             }
             "sidecar" => {
-                // The core's wire type tolerates unknown members (every one
-                // is optional, none is denied), so the binding applies the
-                // module's rule itself: a mis-keyed `update` or `Updates`
-                // would otherwise parse as an empty sidecar and the anchored
-                // DID would fail on the chain, not on the typo.
-                if let Some(unknown) = value
-                    .as_object()
-                    .and_then(|o| o.keys().find(|k| !SIDECAR_MEMBERS.contains(&k.as_str())))
-                {
-                    return Err(invalid(format!(
-                        "unknown sidecar member `{}`",
-                        shown(unknown)
-                    )));
-                }
                 // The count is taken from the raw JSON: the core's `updates`
-                // is not public, and its deserialiser fails the whole parse
-                // on any bad element, so on success the raw length is the
-                // typed length.
+                // is not public. The core refuses an `updates` that is not an
+                // array and keeps every entry of one that is, malformed or
+                // not, so on success the raw length is the number of entries
+                // it holds.
                 let n = value
                     .get("updates")
                     .and_then(Value::as_array)
@@ -604,29 +539,11 @@ pub fn parse_body_options(body: &[u8]) -> Result<BodyOptions, OptionsError> {
     })
 }
 
-/// A string of ASCII decimal digits as a number: `None` for the empty string,
-/// a sign, a point, whitespace, or a value past `u64::MAX`.
-fn digits_to_u64(s: &str) -> Option<u64> {
-    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    s.parse().ok()
-}
-
-/// `versionId` / `minConf` value forms: a JSON number, or a JSON string of decimal digits.
-fn positive_integer(value: &Value) -> Option<u64> {
-    match value {
-        Value::Number(_) => value.as_u64(),
-        Value::String(s) => digits_to_u64(s),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{TimeZone, Utc};
     use did_btcr2::error::ErrorCode;
+    use did_btcr2::options::{VersionId, VersionTime};
     use serde_json::json;
 
     const INVALID_OPTIONS: &str = "https://www.w3.org/ns/did#INVALID_OPTIONS";
@@ -685,26 +602,22 @@ mod tests {
         assert_all_unset(&parse_options(Some("")).expect("empty query"));
 
         let opts = parse_options(Some("versionId=3")).expect("versionId");
-        assert_eq!(opts.version_id.map(NonZeroU64::get), Some(3));
+        assert_eq!(opts.version_id.map(VersionId::get), Some(3));
         assert!(opts.version_time.is_none());
         assert!(opts.min_conf.is_none());
 
         let opts = parse_options(Some("minConf=1")).expect("minConf");
-        assert_eq!(opts.min_conf.map(NonZeroU32::get), Some(1));
+        assert_eq!(opts.min_conf.map(MinConf::get), Some(1));
         assert!(opts.version_id.is_none());
 
-        // The full u32 range, and leading zeros are digits — as the body
-        // form already asserts.
-        let opts = parse_options(Some("minConf=4294967295")).expect("u32::MAX");
-        assert_eq!(opts.min_conf.map(NonZeroU32::get), Some(u32::MAX));
-        let opts = parse_options(Some("versionId=007")).expect("leading zeros");
-        assert_eq!(opts.version_id.map(NonZeroU64::get), Some(7));
+        // Past the u32 range.
+        let opts = parse_options(Some("minConf=4294967296")).expect("2^32");
+        assert_eq!(opts.min_conf.map(MinConf::get), Some(1 << 32));
+        let opts = parse_options(Some("versionId=9007199254740991")).expect("2^53 - 1");
+        assert_eq!(opts.version_id.map(VersionId::get), Some((1 << 53) - 1));
 
         let opts = parse_options(Some("versionTime=2026-01-02T03:04:05Z")).expect("versionTime");
-        assert_eq!(
-            opts.version_time,
-            Some(Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5).unwrap())
-        );
+        assert_eq!(opts.version_time, "2026-01-02T03:04:05Z".parse().ok());
 
         // The pair is rejected here, in either order, before the resolver
         // runs — with the detail the core's `Resolver::new` uses, so a caller
@@ -725,7 +638,7 @@ mod tests {
         }
 
         let opts = parse_options(Some("&versionId=2&")).expect("empty pairs are skipped");
-        assert_eq!(opts.version_id.map(NonZeroU64::get), Some(2));
+        assert_eq!(opts.version_id.map(VersionId::get), Some(2));
 
         // INVALID_OPTIONS, each naming the offending parameter.
         for (query, names) in [
@@ -741,11 +654,28 @@ mod tests {
             ("versionId=+1", "versionId"),
             ("versionId=%2B1", "versionId"),
             ("minConf=+1", "minConf"),
+            ("minConf=%2B6", "minConf"),
+            // Nor may the digits start with 0, and the number form of
+            // `minConf` belongs to the body.
+            ("versionId=007", "versionId"),
+            ("minConf=06", "minConf"),
+            ("minConf=6.0", "minConf"),
             ("versionId=18446744073709551616", "versionId"),
-            ("minConf=4294967296", "minConf"),
+            // Past 2^53 - 1, the largest value either option allows.
+            ("versionId=9007199254740992", "versionId"),
+            ("minConf=9007199254740992", "minConf"),
             ("versionId= 1", "versionId"),
             ("versionTime=yesterday", "versionTime"),
             ("versionTime=2026-01-02", "versionTime"),
+            // One form: no offset, `+00:00` included, no fraction, no
+            // lowercase letters; and the time must exist.
+            ("versionTime=2026-01-02T03:04:05%2B00:00", "versionTime"),
+            ("versionTime=2026-01-02T03:04:05-07:00", "versionTime"),
+            ("versionTime=2026-01-02T03:04:05.5Z", "versionTime"),
+            ("versionTime=2026-01-02t03:04:05z", "versionTime"),
+            ("versionTime=2026-01-02T23:59:60Z", "versionTime"),
+            ("versionTime=2026-01-02T24:00:00Z", "versionTime"),
+            ("versionTime=2026-02-29T00:00:00Z", "versionTime"),
             ("foo=1", "foo"),
             ("accept=application/did", "accept"),
             ("versionId=1&versionId=2", "versionId"),
@@ -852,8 +782,8 @@ mod tests {
         assert_all_unset(&parse_options(Some("noCache=false")).expect("the default is accepted"));
         let opts = parse_options(Some("versionId=3&noCache=false&minConf=2"))
             .expect("noCache=false beside real options");
-        assert_eq!(opts.version_id.map(NonZeroU64::get), Some(3));
-        assert_eq!(opts.min_conf.map(NonZeroU32::get), Some(2));
+        assert_eq!(opts.version_id.map(VersionId::get), Some(3));
+        assert_eq!(opts.min_conf.map(MinConf::get), Some(2));
 
         assert_rejected("noCache=true", FEATURE_NOT_SUPPORTED, "noCache");
         assert_rejected("versionId=3&noCache=true", FEATURE_NOT_SUPPORTED, "noCache");
@@ -878,20 +808,35 @@ mod tests {
         );
     }
 
+    /// A long value of any of the four options is refused with a detail that
+    /// states the rule: the problem body neither contains the value nor grows
+    /// with it, in the query and in the body. Nor does a body that is not JSON
+    /// because of a long bare word.
     #[test]
-    fn offset_timestamps_normalise_to_utc() {
-        let opts = parse_options(Some("versionTime=2026-01-02T03:04:05%2B02:00"))
-            .expect("an RFC 3339 offset is accepted");
-        assert_eq!(
-            opts.version_time,
-            Some(Utc.with_ymd_and_hms(2026, 1, 2, 1, 4, 5).unwrap())
-        );
-        let opts = parse_options(Some("versionTime=2026-01-02T03:04:05-05:00"))
-            .expect("a negative offset needs no escaping");
-        assert_eq!(
-            opts.version_time,
-            Some(Utc.with_ymd_and_hms(2026, 1, 2, 8, 4, 5).unwrap())
-        );
+    fn a_long_option_value_is_not_echoed() {
+        let value = "MARKER-".repeat(5000 / 7 + 1);
+        assert!(value.len() >= 5000);
+        let mut refusals = Vec::new();
+        for name in ["versionId", "versionTime", "minConf", "noCache"] {
+            let query = format!("{name}={value}");
+            let err = parse_options(Some(&query)).expect_err(name);
+            refusals.push((format!("query {name}"), name, err));
+            let body = format!(r#"{{"{name}": "{value}"}}"#);
+            let err = parse_body_options(body.as_bytes()).expect_err(name);
+            refusals.push((format!("body {name}"), name, err));
+        }
+        for body in [value.clone(), format!(r#"{{"versionId": {value}}}"#)] {
+            let err = parse_body_options(body.as_bytes()).expect_err("not JSON");
+            refusals.push(("bare word".to_string(), "not valid JSON", err));
+        }
+        for (label, names, err) in refusals {
+            let details = err.error().problem_details();
+            assert_eq!(details["type"], INVALID_OPTIONS, "{label}");
+            let text = serde_json::to_string(&details).expect("serialises");
+            assert!(text.contains(names), "{label}: {text}");
+            assert!(!text.contains("MARKER-"), "{label}: {text:.200}");
+            assert!(text.len() < 512, "{label}: {} bytes", text.len());
+        }
     }
 
     #[test]
@@ -990,48 +935,37 @@ mod tests {
             assert_eq!(parsed.sidecar_updates, None, "{empty:?}");
         }
 
-        // Accepted: a JSON number or a string of decimal digits.
+        // Accepted: `versionId` as a string, `minConf` as a string or a JSON
+        // number with an integer value.
+        for (text, version) in [(r#"{"versionId": "1"}"#, 1), (r#"{"versionId": "2"}"#, 2)] {
+            let version_id = body(text).opts.version_id;
+            assert_eq!(version_id.map(VersionId::get), Some(version), "{text}");
+        }
+        for (text, confirmations) in [
+            (r#"{"minConf": 2}"#, 2),
+            (r#"{"minConf": 6}"#, 6),
+            (r#"{"minConf": 6.0}"#, 6),
+            (r#"{"minConf": "6"}"#, 6),
+        ] {
+            let min_conf = body(text).opts.min_conf;
+            assert_eq!(min_conf.map(MinConf::get), Some(confirmations), "{text}");
+        }
+        for above_u32 in [r#"{"minConf": 4294967296}"#, r#"{"minConf": "4294967296"}"#] {
+            assert_eq!(
+                body(above_u32).opts.min_conf.map(MinConf::get),
+                Some(1 << 32),
+                "{above_u32}"
+            );
+        }
         assert_eq!(
-            body(r#"{"versionId": 3}"#)
+            body(r#"{"versionTime": "2026-01-02T03:04:05Z"}"#)
                 .opts
-                .version_id
-                .map(NonZeroU64::get),
-            Some(3)
+                .version_time
+                .map(VersionTime::unix_seconds),
+            Some(1_767_323_045)
         );
-        assert_eq!(
-            body(r#"{"versionId": "2"}"#)
-                .opts
-                .version_id
-                .map(NonZeroU64::get),
-            Some(2)
-        );
-        assert_eq!(
-            body(r#"{"versionId": "007"}"#)
-                .opts
-                .version_id
-                .map(NonZeroU64::get),
-            Some(7),
-            "leading zeros are digits"
-        );
-        assert_eq!(
-            body(r#"{"minConf": 2}"#).opts.min_conf.map(NonZeroU32::get),
-            Some(2)
-        );
-        assert_eq!(
-            body(r#"{"minConf": "6"}"#)
-                .opts
-                .min_conf
-                .map(NonZeroU32::get),
-            Some(6)
-        );
-        assert_eq!(
-            body(r#"{"versionTime": "2026-01-02T03:04:05+02:00"}"#)
-                .opts
-                .version_time,
-            Some(Utc.with_ymd_and_hms(2026, 1, 2, 1, 4, 5).unwrap())
-        );
-        let parsed = body(r#"{"noCache": false, "versionId": 1}"#);
-        assert_eq!(parsed.opts.version_id.map(NonZeroU64::get), Some(1));
+        let parsed = body(r#"{"noCache": false, "versionId": "1"}"#);
+        assert_eq!(parsed.opts.version_id.map(VersionId::get), Some(1));
         assert_eq!(parsed.sidecar_updates, None);
 
         // A sidecar with no updates is a sidecar: `Some(0)`, not `None`.
@@ -1049,8 +983,8 @@ mod tests {
             INVALID_OPTIONS,
             "member `/sidecar/updates` is given more than once",
         );
-        // Under an update, too: a malformed update makes the sidecar not
-        // parse, `INVALID_OPTIONS`.
+        // Under an update, too, although a malformed update alone does not
+        // refuse the sidecar.
         assert_body_rejected(
             r#"{"sidecar": {"updates": [{"patch": [], "patch": []}]}}"#,
             INVALID_OPTIONS,
@@ -1144,16 +1078,21 @@ mod tests {
             ("[1, 2", "valid JSON"),
             // A repeated member is rejected as a duplicate, before the value
             // is looked at.
-            ("{\"versionId\": 1, \"versionId\": 2}", "versionId"),
-            ("{\"versionId\": 1, \"versionId\": 2}", "more than once"),
+            ("{\"versionId\": \"1\", \"versionId\": \"2\"}", "versionId"),
             (
-                "{\"versionId\": \"abc\", \"versionId\": 1}",
+                "{\"versionId\": \"1\", \"versionId\": \"2\"}",
+                "more than once",
+            ),
+            (
+                "{\"versionId\": \"abc\", \"versionId\": \"1\"}",
                 "more than once",
             ),
             ("{\"sidecar\": {}, \"sidecar\": {}}", "sidecar"),
             ("{\"sidecar\": {}, \"sidecar\": {}}", "more than once"),
             ("{\"foo\": 1, \"foo\": 2}", "more than once"),
+            // A `versionId` is a string: a number is refused, whatever it is.
             ("{\"versionId\": 0}", "versionId"),
+            ("{\"versionId\": 1}", "versionId"),
             ("{\"versionId\": -1}", "versionId"),
             ("{\"versionId\": 1.5}", "versionId"),
             ("{\"versionId\": \"0\"}", "versionId"),
@@ -1169,10 +1108,34 @@ mod tests {
             ("{\"minConf\": 0}", "minConf"),
             ("{\"minConf\": \"0\"}", "minConf"),
             ("{\"minConf\": \"x\"}", "minConf"),
-            ("{\"minConf\": 4294967296}", "minConf"),
-            ("{\"minConf\": \"4294967296\"}", "minConf"),
+            ("{\"versionId\": \"007\"}", "versionId"),
+            ("{\"minConf\": \"06\"}", "minConf"),
+            ("{\"minConf\": \"6.0\"}", "minConf"),
+            ("{\"minConf\": 6.5}", "minConf"),
+            ("{\"minConf\": null}", "minConf"),
+            ("{\"minConf\": true}", "minConf"),
+            ("{\"versionId\": \"9007199254740992\"}", "versionId"),
+            ("{\"minConf\": 9007199254740992}", "minConf"),
+            ("{\"minConf\": \"9007199254740992\"}", "minConf"),
             ("{\"versionTime\": \"yesterday\"}", "versionTime"),
             ("{\"versionTime\": 5}", "versionTime"),
+            ("{\"versionTime\": null}", "versionTime"),
+            (
+                "{\"versionTime\": \"2026-01-02T03:04:05+00:00\"}",
+                "versionTime",
+            ),
+            (
+                "{\"versionTime\": \"2026-01-02T03:04:05-07:00\"}",
+                "versionTime",
+            ),
+            (
+                "{\"versionTime\": \"2026-01-02T03:04:05.5Z\"}",
+                "versionTime",
+            ),
+            ("{\"versionTime\": \"2026-01-02t03:04:05z\"}", "versionTime"),
+            ("{\"versionTime\": \"2026-01-02T23:59:60Z\"}", "versionTime"),
+            ("{\"versionTime\": \"2026-01-02T24:00:00Z\"}", "versionTime"),
+            ("{\"versionTime\": \"2026-02-29T00:00:00Z\"}", "versionTime"),
             ("{\"noCache\": \"true\"}", "noCache"),
             ("{\"noCache\": 1}", "noCache"),
             ("{\"accept\": \"application/did\"}", "accept"),
@@ -1183,35 +1146,68 @@ mod tests {
             // Sidecar data is an object; an array is not read positionally.
             ("{\"sidecar\": []}", "sidecar"),
             ("{\"sidecar\": [null, []]}", "sidecar"),
-            (
-                "{\"sidecar\": {\"updates\": [{\"not\": \"an update\"}]}}",
-                "sidecar",
-            ),
             ("{\"sidecar\": {\"updates\": 3}}", "sidecar"),
-            // A mis-keyed sidecar member is rejected by name, not parsed as
-            // an empty sidecar.
-            ("{\"sidecar\": {\"update\": []}}", "update"),
-            ("{\"sidecar\": {\"Updates\": []}}", "Updates"),
-            ("{\"sidecar\": {\"updates\": [], \"extra\": 1}}", "extra"),
+            ("{\"sidecar\": null}", "sidecar does not parse"),
             (
-                "{\"versionId\": 1, \"versionTime\": \"2026-01-02T03:04:05Z\"}",
+                "{\"versionId\": \"1\", \"versionTime\": \"2026-01-02T03:04:05Z\"}",
                 "versionId",
             ),
         ] {
             assert_body_rejected(body, INVALID_OPTIONS, names);
         }
 
-        // Every wire member the core reads is accepted by name — the reject
-        // list above is the complement of exactly this set.
-        let parsed = body(
-            r#"{"sidecar": {"genesisDocument": null, "updates": [], "casUpdates": null, "smtProofs": null}}"#,
-        );
-        assert!(parsed.opts.sidecar_data.is_some());
-        assert_eq!(parsed.sidecar_updates, Some(0));
+        // A member the specification does not define is not read, so a
+        // mistyped `update` is a sidecar without updates.
+        for text in [
+            r#"{"sidecar": {"update": []}}"#,
+            r#"{"sidecar": {"Updates": [1]}}"#,
+            r#"{"sidecar": {"@context": "https://btcr2.dev/context/v1"}}"#,
+            r#"{"sidecar": {"updates": [], "extra": {"a": null}}}"#,
+        ] {
+            let parsed = body(text);
+            assert!(parsed.opts.sidecar_data.is_some(), "{text}");
+            assert_eq!(parsed.sidecar_updates, Some(0), "{text}");
+        }
+
+        // An entry of `updates` that is not an update does not refuse the
+        // sidecar: it matters only once a signal announces it.
+        for text in [
+            r#"{"sidecar": {"updates": [{"not": "an update"}]}}"#,
+            r#"{"sidecar": {"updates": [1]}}"#,
+            r#"{"sidecar": {"updates": [null]}}"#,
+        ] {
+            let parsed = body(text);
+            assert!(parsed.opts.sidecar_data.is_some(), "{text}");
+            assert_eq!(parsed.sidecar_updates, Some(1), "{text}");
+        }
+
+        // A `null` member is refused whatever its name, and the fixed detail
+        // does not name it, however long the name is.
+        let long_name = "x".repeat(200_000);
+        for name in [
+            "genesisDocument",
+            "updates",
+            "casUpdates",
+            "smtProofs",
+            "update",
+            "@context",
+            long_name.as_str(),
+        ] {
+            let payload = format!(r#"{{"sidecar": {{"{name}": null}}}}"#);
+            let err = parse_body_options(payload.as_bytes()).expect_err("rejected");
+            assert!(matches!(err, OptionsError::Invalid(_)), "{name:.20}");
+            let details = err.error().problem_details();
+            assert_eq!(details["type"], INVALID_OPTIONS, "{name:.20}");
+            assert_eq!(
+                details["detail"], "sidecar does not parse as sidecar data",
+                "{name:.20}"
+            );
+        }
 
         // The pair's detail is the core's, byte for byte.
-        let err = parse_body_options(br#"{"versionId": 1, "versionTime": "2026-01-02T03:04:05Z"}"#)
-            .expect_err("rejected");
+        let err =
+            parse_body_options(br#"{"versionId": "1", "versionTime": "2026-01-02T03:04:05Z"}"#)
+                .expect_err("rejected");
         assert_eq!(
             err.error().problem_details()["detail"],
             "versionId and versionTime are mutually exclusive; supply at most one"
@@ -1222,7 +1218,7 @@ mod tests {
         let err = parse_body_options(br#"{"versionId": "abc"}"#).expect_err("rejected");
         assert_eq!(
             err.error().problem_details()["detail"],
-            "versionId must be a positive integer, as a JSON number or a string of decimal digits"
+            "versionId must be a string of ASCII digits that does not start with 0"
         );
         let marker = "MARKER-".repeat(64);
         let err =
@@ -1234,17 +1230,13 @@ mod tests {
         );
         // A member name is echoed, but cut: the detail of a body whose only
         // content is a long name is a fraction of the body, in every arm that
-        // names a member — unknown option, unknown sidecar member, duplicate.
+        // names a member — unknown option, duplicate.
         let long = "x".repeat(200_000);
         let cut = format!("{}…", "x".repeat(64));
         for (payload, expected) in [
             (
                 format!(r#"{{"{long}": 1}}"#),
                 format!("unknown resolution option `{cut}`"),
-            ),
-            (
-                format!(r#"{{"sidecar": {{"{long}": 1}}}}"#),
-                format!("unknown sidecar member `{cut}`"),
             ),
             (
                 format!(r#"{{"{long}": 1, "{long}": 2}}"#),
@@ -1327,10 +1319,10 @@ mod tests {
 
     /// Every fault of the request wins over a repeat under
     /// `sidecar.genesisDocument`, in either member order: a repeat elsewhere,
-    /// a malformed option, an unknown option or sidecar member, a sidecar that
-    /// does not parse, the `versionId`/`versionTime` pair and a declined
-    /// option. With nothing else wrong the genesis repeat is reported, as
-    /// `INVALID_OPTIONS` with its own detail, in either order.
+    /// a malformed option, an unknown option, a `null` sidecar member, a
+    /// sidecar that does not parse, the `versionId`/`versionTime` pair and a
+    /// declined option. With nothing else wrong the genesis repeat is reported,
+    /// as `INVALID_OPTIONS` with its own detail, in either order.
     #[test]
     fn a_request_fault_wins_over_a_genesis_repeat_whatever_the_member_order() {
         for (top, in_sidecar, type_uri, names) in [
@@ -1347,10 +1339,10 @@ mod tests {
                 "member `/minConf/a` is given more than once",
             ),
             (
-                Some(r#""versionId": 0"#),
+                Some(r#""versionId": "0""#),
                 None,
                 INVALID_OPTIONS,
-                "versionId must be a positive integer",
+                "versionId must be a string of ASCII digits that does not start with 0",
             ),
             (
                 Some(r#""versionld": 2"#),
@@ -1360,9 +1352,9 @@ mod tests {
             ),
             (
                 None,
-                Some(r#""update": []"#),
+                Some(r#""update": null"#),
                 INVALID_OPTIONS,
-                "unknown sidecar member `update`",
+                "sidecar does not parse",
             ),
             (
                 None,
@@ -1371,7 +1363,7 @@ mod tests {
                 "sidecar does not parse",
             ),
             (
-                Some(r#""versionId": 1, "versionTime": "2026-01-01T00:00:00Z""#),
+                Some(r#""versionId": "1", "versionTime": "2026-01-01T00:00:00Z""#),
                 None,
                 INVALID_OPTIONS,
                 "mutually exclusive",
@@ -1390,7 +1382,7 @@ mod tests {
 
         for (top, in_sidecar) in [
             (None, None),
-            (Some(r#""versionId": 2"#), Some(r#""updates": []"#)),
+            (Some(r#""versionId": "2""#), Some(r#""updates": []"#)),
         ] {
             for body in with_genesis_repeat(top, in_sidecar) {
                 let err = parse_body_options(body.as_bytes()).expect_err(&body);
@@ -1452,13 +1444,15 @@ mod tests {
     const GENESIS_TOO_DEEP: &str =
         "the sidecar genesis document nests past the document depth bound";
 
-    /// Past the bound the body is refused with the code of where the breach
-    /// sits, at every depth: a genesis document (first breaching at document
-    /// depth 69, two levels below the body) is `INVALID_OPTIONS` with its own
-    /// detail, an update (first breaching at 65, six levels below)
-    /// `INVALID_DID_UPDATE`, anything else `INVALID_OPTIONS` with the body's
-    /// detail. Just inside the envelope the scan passes and the parse goes
-    /// on.
+    /// The refusal of a sidecar whose first update nests past the bound.
+    const FIRST_UPDATE_TOO_DEEP: &str =
+        "updates entry 0: the update nests past the document depth bound";
+
+    /// Past the bound the body is refused as `INVALID_OPTIONS` with the detail
+    /// of where the breach sits, at every depth: a genesis document (first
+    /// breaching at document depth 69, two levels below the body), an update
+    /// (first breaching at 65, six levels below), or the body anywhere else.
+    /// Just inside the envelope the scan passes and the parse goes on.
     #[test]
     fn a_body_past_the_depth_bound_is_refused_where_the_breach_sits() {
         for depth in [69, 126, 127, 128, 10_000] {
@@ -1484,8 +1478,8 @@ mod tests {
             );
             let err = depth_refusal(&body);
             assert!(
-                matches!(&err, OptionsError::InvalidUpdate(e)
-                    if e.code() == ErrorCode::InvalidDidUpdate),
+                matches!(&err, OptionsError::Invalid(e)
+                    if e.code() == ErrorCode::InvalidOptions && e.detail() == FIRST_UPDATE_TOO_DEEP),
                 "update at {depth}: {err:?}"
             );
         }
@@ -1523,26 +1517,15 @@ mod tests {
     }
 
     /// An update replacing the root with a document at exactly the bound (64)
-    /// passes the body scan. It fails later, as an update with no proof
-    /// does, never with the depth breach.
+    /// passes the body scan and parses, although it is not an update.
     #[test]
     fn a_sidecar_update_at_the_document_bound_passes_the_body_scan() {
         let body = format!(
             r#"{{"sidecar":{{"updates":[{{"patch":[{{"op":"replace","path":"","value":{}}}]}}]}}}}"#,
             deep_document(64)
         );
-        if let Err(err) = parse_body_options(body.as_bytes()) {
-            assert!(
-                !matches!(err, OptionsError::InvalidUpdate(_)),
-                "not refused for its depth: {err:?}"
-            );
-            let coded = err.error();
-            assert!(
-                std::error::Error::source(coded).is_none(),
-                "no depth cause: {err:?}"
-            );
-            assert!(!coded.detail().contains("depth"), "{err:?}");
-        }
+        let parsed = parse_body_options(body.as_bytes()).expect("inside the envelope");
+        assert_eq!(parsed.sidecar_updates, Some(1));
     }
 
     /// The depth breach wins over every other fault of the body, in either
@@ -1555,7 +1538,7 @@ mod tests {
         for body in [
             format!(r#"{{"versionId":"x",{genesis}}}"#),
             format!(r#"{{{genesis},"versionId":"x"}}"#),
-            format!(r#"{{"versionId":0,{genesis}}}"#),
+            format!(r#"{{"versionId":"0",{genesis}}}"#),
             format!(r#"{{{genesis},"sidecar":{{}}}}"#),
             format!(r#"{{"versionld":2,{genesis}}}"#),
         ] {
@@ -1574,8 +1557,8 @@ mod tests {
         ] {
             let err = depth_refusal(&body);
             assert!(
-                matches!(&err, OptionsError::InvalidUpdate(e)
-                    if e.code() == ErrorCode::InvalidDidUpdate),
+                matches!(&err, OptionsError::Invalid(e)
+                    if e.code() == ErrorCode::InvalidOptions && e.detail() == FIRST_UPDATE_TOO_DEEP),
                 "{err:?}"
             );
         }
@@ -1595,7 +1578,7 @@ mod tests {
         ] {
             let body = format!(r#"{{"sidecar":{sidecar}}}"#);
             let err = depth_refusal(&body);
-            let OptionsError::InvalidUpdate(e) = &err else {
+            let OptionsError::Invalid(e) = &err else {
                 panic!("{sidecar}: {err:?}");
             };
             let core = did_btcr2::document::SidecarData::from_json_slice(sidecar.as_bytes())
@@ -1609,17 +1592,6 @@ mod tests {
                 None => "a sidecar update nests past the document depth bound".to_string(),
             };
             assert_eq!(e.detail(), expected, "{sidecar}");
-        }
-    }
-
-    #[test]
-    fn digits_to_u64_rows() {
-        assert_eq!(digits_to_u64("2"), Some(2));
-        assert_eq!(digits_to_u64("007"), Some(7));
-        assert_eq!(digits_to_u64("18446744073709551615"), Some(u64::MAX));
-        assert_eq!(digits_to_u64("18446744073709551616"), None);
-        for rejected in ["", "-1", "+1", "1.0", " 1", "1 ", "\u{ff11}"] {
-            assert_eq!(digits_to_u64(rejected), None, "{rejected:?}");
         }
     }
 }

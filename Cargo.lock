@@ -479,7 +479,6 @@ dependencies = [
 name = "did-btcr2-resolver-http"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "did-btcr2",
  "did-btcr2-client",
  "error-iter",

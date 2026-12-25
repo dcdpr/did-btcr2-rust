@@ -14,7 +14,7 @@
 //! no thread, no network. A row that must be rejected before resolution uses
 //! a resolver that panics if reached (`Untouchable`).
 
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 
 use did_btcr2::document::{
@@ -22,6 +22,7 @@ use did_btcr2::document::{
 };
 use did_btcr2::error::{Btcr2Error, ErrorCode};
 use did_btcr2::identifier::{Did, Sha256Hash};
+use did_btcr2::options::{MinConf, VersionId};
 use did_btcr2_resolver_http::{Request, Resolve, Response, handle};
 use serde_json::{Value, json};
 
@@ -105,7 +106,7 @@ fn failing(make: impl Fn() -> did_btcr2_client::Error + Send + Sync + 'static) -
 /// the sidecar in its wire form (`None` when the body carried none). The sidecar is compared through its serialisation — the
 /// core keeps its fields private — so the assertion reads "the resolver
 /// received the same `updates` the client sent".
-type Seen = (Option<NonZeroU64>, Option<NonZeroU32>, Option<Value>);
+type Seen = (Option<VersionId>, Option<MinConf>, Option<Value>);
 type Recorded = Arc<Mutex<Vec<Seen>>>;
 
 /// A resolver that records the options it was handed, then answers `ok`.
@@ -249,9 +250,9 @@ fn assert_success_result(resp: &Response) {
 // What reaches the resolver
 // ---------------------------------------------------------------------------
 
-/// The body's options reach the resolver typed: `versionId` and `minConf` as
-/// their integer types whether the client sent a JSON number or a string of
-/// digits (the shape a client that mirrors the query string sends), and the
+/// The body's options reach the resolver typed: `versionId` from its string,
+/// `minConf` whether the client sent a JSON number or a string of digits (the
+/// shape a client that mirrors the query string sends), and the
 /// sidecar as `SidecarData` whose wire form is the `updates` the client sent.
 /// A sidecar with no members is still a sidecar: its wire form always writes
 /// `updates`.
@@ -260,7 +261,7 @@ fn sidecar_body_reaches_the_resolver_typed() {
     let (resolver, seen) = recording();
     let sidecar = clean_sidecar();
 
-    let payload = json!({ "sidecar": sidecar, "versionId": 2, "minConf": 3 });
+    let payload = json!({ "sidecar": sidecar, "versionId": "2", "minConf": 3 });
     let resp = handle(
         &post_full(&resolve_path(VALID_DID), payload.to_string().as_bytes()),
         &resolver,
@@ -287,8 +288,8 @@ fn sidecar_body_reaches_the_resolver_typed() {
     assert_eq!(seen.len(), 3, "the resolver was reached three times");
 
     let (version_id, min_conf, wire) = &seen[0];
-    assert_eq!(*version_id, NonZeroU64::new(2));
-    assert_eq!(*min_conf, NonZeroU32::new(3));
+    assert_eq!(version_id.map(VersionId::get), Some(2));
+    assert_eq!(min_conf.map(MinConf::get), Some(3));
     let wire = wire.as_ref().expect("the sidecar reached the resolver");
     assert_eq!(wire["updates"], sidecar["updates"]);
 
@@ -298,8 +299,8 @@ fn sidecar_body_reaches_the_resolver_typed() {
     assert_eq!(*wire, Some(json!({ "updates": [] })));
 
     let (version_id, min_conf, wire) = &seen[2];
-    assert_eq!(*version_id, NonZeroU64::new(1));
-    assert_eq!(*min_conf, NonZeroU32::new(6));
+    assert_eq!(version_id.map(VersionId::get), Some(1));
+    assert_eq!(min_conf.map(MinConf::get), Some(6));
     assert_eq!(*wire, None);
 }
 
@@ -332,15 +333,15 @@ fn post_percent_encoded_did_matches_raw() {
 // ---------------------------------------------------------------------------
 
 /// The query string's strictness applies to the body: a body that is not a
-/// JSON object, a malformed or zero `versionId`/`minConf` (number or string),
+/// JSON object, a malformed or zero `versionId`/`minConf`, a `versionId` that is a JSON number,
 /// `versionId` with `versionTime`, `accept` in the body, an unknown key, a
-/// member given twice, a `sidecar` that is not sidecar data or that carries an
-/// unknown member — all 400 `INVALID_OPTIONS`;
+/// member given twice, a `sidecar` that is not sidecar data, a `null` member
+/// of it included — all 400 `INVALID_OPTIONS`;
 /// `noCache: true` and `expandRelativeUrls` — 501 `FEATURE_NOT_SUPPORTED`.
 /// Every row carries the problem body and never reaches the resolver. The
 /// rejected value is never echoed — not a scalar's, and not the sidecar's,
-/// whose serde error would render it; the controls show a digit string and
-/// `noCache: false` are accepted.
+/// whose serde error would render it; the controls show a digit string,
+/// `noCache: false` and an unknown sidecar member are accepted.
 #[test]
 fn post_rejections_are_400_or_501_before_the_resolver() {
     for (payload, status, type_uri, detail_substring) in [
@@ -360,13 +361,14 @@ fn post_rejections_are_400_or_501_before_the_resolver() {
             INVALID_OPTIONS,
             "versionId",
         ),
+        ("{\"versionId\": 1}", 400, INVALID_OPTIONS, "versionId"),
         ("{\"versionId\": 0}", 400, INVALID_OPTIONS, "versionId"),
         ("{\"versionId\": -1}", 400, INVALID_OPTIONS, "versionId"),
         ("{\"versionId\": \"-1\"}", 400, INVALID_OPTIONS, "versionId"),
         ("{\"minConf\": \"-1\"}", 400, INVALID_OPTIONS, "minConf"),
         ("{\"minConf\": \"six\"}", 400, INVALID_OPTIONS, "minConf"),
         (
-            "{\"versionId\": 1, \"versionTime\": \"2026-01-02T03:04:05Z\"}",
+            "{\"versionId\": \"1\", \"versionTime\": \"2026-01-02T03:04:05Z\"}",
             400,
             INVALID_OPTIONS,
             "mutually exclusive",
@@ -379,7 +381,7 @@ fn post_rejections_are_400_or_501_before_the_resolver() {
         ),
         ("{\"foo\": 1}", 400, INVALID_OPTIONS, "foo"),
         (
-            "{\"versionId\": 1, \"versionId\": 2}",
+            "{\"versionId\": \"1\", \"versionId\": \"2\"}",
             400,
             INVALID_OPTIONS,
             "more than once",
@@ -393,22 +395,35 @@ fn post_rejections_are_400_or_501_before_the_resolver() {
             "sidecar does not parse",
         ),
         (
-            "{\"sidecar\": {\"updates\": [{}]}}",
+            "{\"sidecar\": {\"updates\": 5}}",
             400,
             INVALID_OPTIONS,
-            "sidecar",
+            "sidecar does not parse",
+        ),
+        // No member of the sidecar may be `null`, known or not.
+        (
+            "{\"sidecar\": {\"updates\": null}}",
+            400,
+            INVALID_OPTIONS,
+            "sidecar does not parse as sidecar data",
         ),
         (
-            "{\"sidecar\": {\"updates\": [1]}}",
+            "{\"sidecar\": {\"update\": null}}",
             400,
             INVALID_OPTIONS,
-            "sidecar",
+            "sidecar does not parse as sidecar data",
         ),
         (
-            "{\"sidecar\": {\"update\": []}}",
+            "{\"sidecar\": {\"@context\": null}}",
             400,
             INVALID_OPTIONS,
-            "unknown sidecar member `update`",
+            "sidecar does not parse as sidecar data",
+        ),
+        (
+            "{\"sidecar\": {\"casUpdates\": {}}}",
+            400,
+            INVALID_OPTIONS,
+            "sidecar does not parse as sidecar data",
         ),
         ("{\"noCache\": true}", 501, FEATURE_NOT_SUPPORTED, "noCache"),
         (
@@ -455,11 +470,17 @@ fn post_rejections_are_400_or_501_before_the_resolver() {
     );
     assert!(resp.diagnostic.is_none());
 
-    // The controls: `noCache: false` is the default and resolves; a digit
-    // string is the same `versionId` as the number.
+    // The controls: `noCache: false` is the default and resolves, and so do
+    // a `versionId` that is a digit string, a sidecar with a member the
+    // specification does not define, and one with an `updates` entry that is
+    // not an update, which matters only once a signal announces it.
     for payload in [
-        "{\"noCache\": false, \"versionId\": 1}",
+        "{\"noCache\": false, \"versionId\": \"1\"}",
         "{\"versionId\": \"2\"}",
+        "{\"sidecar\": {\"update\": []}}",
+        "{\"sidecar\": {\"updates\": [{}]}}",
+        "{\"sidecar\": {\"updates\": [1]}}",
+        "{\"sidecar\": {\"@context\": \"https://btcr2.dev/context/v1\"}}",
     ] {
         let resp = handle(
             &post_full(&resolve_path(VALID_DID), payload.as_bytes()),
@@ -467,6 +488,30 @@ fn post_rejections_are_400_or_501_before_the_resolver() {
         );
         assert_eq!(resp.status, 200, "{payload}");
         assert_success_result(&resp);
+    }
+}
+
+/// A long value of any of the four options is refused with the option's rule:
+/// the response neither contains the value nor grows with it, and no
+/// diagnostic is left for the log.
+#[test]
+fn post_a_long_option_value_is_not_echoed() {
+    let value = "MARKER-".repeat(5000 / 7 + 1);
+    assert!(value.len() >= 5000);
+    for name in ["versionId", "versionTime", "minConf", "noCache"] {
+        let payload = format!(r#"{{"{name}": "{value}"}}"#);
+        let resp = handle(
+            &post_full(&resolve_path(VALID_DID), payload.as_bytes()),
+            &Untouchable,
+        );
+        assert_eq!(resp.status, 400, "{name}");
+        assert_error_result(&resp, INVALID_OPTIONS);
+        let detail = error_detail(&resp);
+        assert!(detail.starts_with(name), "{name}: {detail:.200}");
+        assert!(detail.len() < 256, "{name}: {} bytes", detail.len());
+        let body_text = String::from_utf8_lossy(&resp.body);
+        assert!(!body_text.contains("MARKER-"), "{name}: {body_text:.200}");
+        assert!(resp.diagnostic.is_none(), "{name}");
     }
 }
 
@@ -541,11 +586,11 @@ fn post_a_request_fault_wins_over_a_genesis_repeat_in_either_order() {
             "`/sidecar/updates/0/a`",
         ),
         (
-            format!(r#"{{"versionId": 0, "sidecar": {{{GENESIS_REPEAT}}}}}"#),
-            format!(r#"{{"sidecar": {{{GENESIS_REPEAT}}}, "versionId": 0}}"#),
+            format!(r#"{{"versionId": "0", "sidecar": {{{GENESIS_REPEAT}}}}}"#),
+            format!(r#"{{"sidecar": {{{GENESIS_REPEAT}}}, "versionId": "0"}}"#),
             400,
             INVALID_OPTIONS,
-            "versionId must be a positive integer",
+            "versionId must be a string of ASCII digits that does not start with 0",
         ),
         (
             format!(r#"{{"versionld": 2, "sidecar": {{{GENESIS_REPEAT}}}}}"#),
@@ -555,8 +600,8 @@ fn post_a_request_fault_wins_over_a_genesis_repeat_in_either_order() {
             "unknown resolution option `versionld`",
         ),
         (
-            format!(r#"{{"versionId": 1, "sidecar": {{"updates": [], {GENESIS_REPEAT}}}}}"#),
-            format!(r#"{{"sidecar": {{{GENESIS_REPEAT}, "updates": []}}, "versionId": 1}}"#),
+            format!(r#"{{"versionId": "1", "sidecar": {{"updates": [], {GENESIS_REPEAT}}}}}"#),
+            format!(r#"{{"sidecar": {{{GENESIS_REPEAT}, "updates": []}}, "versionId": "1"}}"#),
             400,
             INVALID_OPTIONS,
             "the sidecar genesis document is not I-JSON: the member name at \
@@ -961,6 +1006,68 @@ impl did_btcr2_client::BtcTransport for CountingTransport {
     }
 }
 
+/// The first beacon of a generated DID: its address and the hex of that
+/// address's scriptPubKey.
+struct FirstBeacon {
+    address: String,
+    script: String,
+}
+
+/// A freshly generated `k1` DID on regtest and its first beacon.
+fn generated_did_and_beacon() -> (String, FirstBeacon) {
+    use did_btcr2::identifier::Network;
+
+    let client =
+        did_btcr2_client::Client::new("http://fake".to_string(), CountingTransport::default());
+    let document = client
+        .create(&did_btcr2::KeyPair::generate().public_key, Network::Regtest)
+        .expect("a key-based document is created offline");
+    let did = document.as_ref()["id"]
+        .as_str()
+        .expect("the document names its DID")
+        .to_string();
+    let beacon = document
+        .beacons()
+        .next()
+        .expect("a key-based document declares beacons");
+    let beacon = FirstBeacon {
+        address: beacon.address().to_string(),
+        script: beacon.address().script_pubkey().to_hex_string(),
+    };
+    (did, beacon)
+}
+
+/// A confirmed transaction that spends from `beacon` and ends in a 32-byte
+/// OP_RETURN: a signal carrying the hash `announced` (lowercase hex).
+fn signal_tx(beacon: &FirstBeacon, announced: &str) -> Value {
+    json!({
+        "txid": "22".repeat(32),
+        "version": 2,
+        "locktime": 0,
+        "vin": [{
+            "txid": "33".repeat(32),
+            "vout": 0,
+            "is_coinbase": false,
+            "scriptsig": "",
+            "sequence": 4_294_967_295u32,
+            "prevout": {
+                "scriptpubkey": beacon.script,
+                "value": 0,
+            },
+        }],
+        "vout": [{ "scriptpubkey": format!("6a20{announced}"), "value": 0 }],
+        "size": 0,
+        "weight": 0,
+        "fee": 0,
+        "status": {
+            "confirmed": true,
+            "block_height": 100,
+            "block_hash": "00".repeat(32),
+            "block_time": 1_700_000_100,
+        },
+    })
+}
+
 /// A resolver that drives the real client against `transport`, exactly as
 /// production does against Esplora, with an optional request budget.
 fn client_resolver(transport: CountingTransport, budget: Option<usize>) -> Scripted {
@@ -1247,29 +1354,58 @@ fn post_request_budget_exhaustion_is_503() {
     assert!(quiet.paths().len() <= 5, "{:?}", quiet.paths());
 }
 
-/// The attack: a sidecar update whose patch carries more operations than an
-/// update may (1000), each a step the resolver would otherwise apply and
-/// check. The sidecar is refused while the body is parsed, as every malformed
-/// sidecar is: 400 `INVALID_OPTIONS`, and the resolver is never reached.
+/// A sidecar update whose patch carries more operations than an update may
+/// (1000) is judged when resolution applies it, as every fault of an update's
+/// patch is (did-btcr2 resolve.md:230-242). While no signal announces it, it
+/// has no effect: 200. Announced for the next version it is
+/// `INVALID_DID_UPDATE`, 500, refused on the count alone, before any operation
+/// is applied. Both halves run through the real client and resolver.
 #[test]
-fn post_sidecar_update_over_the_operation_limit_is_400_invalid_options() {
+fn post_sidecar_update_over_the_operation_limit_matters_only_when_applied() {
     let mut sidecar = clean_sidecar();
     let operations: Vec<Value> = (0..1001)
         .map(|i| json!({ "op": "add", "path": format!("/x{i}"), "value": i }))
         .collect();
     sidecar["updates"][0]["patch"] = Value::Array(operations);
-    let payload = json!({ "sidecar": sidecar }).to_string();
+    let updates = json!({ "updates": [sidecar["updates"][0]] });
+    let (version, hash) = did_btcr2::document::SidecarData::from_json_value(updates.clone())
+        .expect("a malformed patch does not refuse the sidecar")
+        .highest_announced_update()
+        .expect("the sidecar holds one update");
+    assert_eq!(version.get(), 2, "the update targets the next version");
+    let payload = json!({ "sidecar": updates }).to_string();
+
+    let (did, beacon) = generated_did_and_beacon();
+    let quiet = CountingTransport::default();
     let resp = handle(
-        &post_full(&resolve_path(VALID_DID), payload.as_bytes()),
-        &Untouchable,
+        &post_full(&resolve_path(&did), payload.as_bytes()),
+        &client_resolver(quiet, None),
     );
-    assert_eq!(resp.status, 400);
-    assert_error_result(&resp, INVALID_OPTIONS);
-    assert_eq!(
-        error_detail(&resp),
-        "sidecar does not parse as sidecar data"
+    assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
+    assert_success_result(&resp);
+    assert_eq!(body(&resp)["didDocumentMetadata"]["versionId"], "1");
+
+    let announced: String = hash.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    let signal = signal_tx(&beacon, &announced);
+    let resp = handle(
+        &post_full(&resolve_path(&did), payload.as_bytes()),
+        &client_resolver(
+            CountingTransport::signalling(beacon.address.clone(), signal),
+            None,
+        ),
     );
-    assert!(resp.diagnostic.is_none());
+    assert_eq!(resp.status, 500, "{}", String::from_utf8_lossy(&resp.body));
+    assert_error_result(&resp, "https://btcr2.dev/ns#INVALID_DID_UPDATE");
+    let detail = error_detail(&resp);
+    assert!(
+        detail.contains("1001 operations; the limit is 1000"),
+        "{detail}"
+    );
+    assert!(
+        detail.starts_with(&format!("update_hash={announced}: ")),
+        "the detail names the update: {detail}"
+    );
+    assert!(resp.diagnostic.is_some(), "a 500 carries its chain");
 
     // The control: the same update at exactly the limit parses and reaches
     // the resolver (which then answers; the patch is never applied here).
@@ -1285,8 +1421,6 @@ fn post_sidecar_update_over_the_operation_limit_is_400_invalid_options() {
     );
     assert_eq!(resp.status, 200);
 }
-
-const INVALID_DID_UPDATE: &str = "https://btcr2.dev/ns#INVALID_DID_UPDATE";
 
 /// A document `depth` levels deep, as text: an object whose one member (named
 /// by a marker no refusal may echo) opens `depth - 1` arrays, the innermost
@@ -1398,24 +1532,30 @@ fn post_genesis_that_nests_past_the_depth_bound_is_400_invalid_options() {
 
 /// The attack: a sidecar update whose patch replaces the root with a document
 /// nested past the bound, first at document depth 65 (six levels below the
-/// body). It is answered as the core answers an applied update that deep,
-/// 500 `INVALID_DID_UPDATE`, at every depth, before any request. So is an
-/// update no signal names (the scan does not know which entries are used)
-/// and an update whose deep content sits in an unknown member. An update at
-/// exactly the bound passes the scan and fails as the unsigned update it is.
+/// body). The sidecar is refused before any entry is judged, as the core
+/// refuses sidecar text that deep: 400 `INVALID_OPTIONS`, with a detail naming
+/// the entry, at every depth, before any request. So is an update no signal
+/// names (the scan does not know which entries are used) and an update whose
+/// deep content sits in an unknown member. An update at exactly the bound
+/// reaches the resolver, although it is unsigned: whether an entry is an update
+/// is judged only once a signal announces it.
 #[test]
-fn post_sidecar_update_that_nests_past_the_depth_bound_is_500_invalid_did_update() {
+fn post_sidecar_update_that_nests_past_the_depth_bound_is_400_invalid_options() {
     for depth in [65, 127, 128, 10_000] {
         let body = format!(
             r#"{{"sidecar":{{"updates":[{{"patch":[{{"op":"replace","path":"","value":{}}}]}}]}}}}"#,
             deep_document(depth)
         );
-        assert_depth_refusal(
+        let detail = assert_depth_refusal(
             &format!("update at {depth}"),
             VALID_DID,
             &body,
-            500,
-            INVALID_DID_UPDATE,
+            400,
+            INVALID_OPTIONS,
+        );
+        assert!(
+            detail.starts_with("updates entry 0: the update nests past"),
+            "{depth}: {detail}"
         );
     }
 
@@ -1426,12 +1566,16 @@ fn post_sidecar_update_that_nests_past_the_depth_bound_is_500_invalid_did_update
         r#"{{"sidecar":{{"updates":[{clean_update},{{"patch":[{{"op":"replace","path":"","value":{}}}]}}]}}}}"#,
         deep_document(200)
     );
-    assert_depth_refusal(
+    let detail = assert_depth_refusal(
         "unreferenced entry",
         VALID_DID,
         &unreferenced,
-        500,
-        INVALID_DID_UPDATE,
+        400,
+        INVALID_OPTIONS,
+    );
+    assert!(
+        detail.starts_with("updates entry 1: the update nests past"),
+        "{detail}"
     );
     let unknown_member = format!(
         r#"{{"sidecar":{{"updates":[{{"patch":[],"x":{}}}]}}}}"#,
@@ -1441,8 +1585,8 @@ fn post_sidecar_update_that_nests_past_the_depth_bound_is_500_invalid_did_update
         "deep unknown member",
         VALID_DID,
         &unknown_member,
-        500,
-        INVALID_DID_UPDATE,
+        400,
+        INVALID_OPTIONS,
     );
 
     let at_bound = format!(
@@ -1451,14 +1595,10 @@ fn post_sidecar_update_that_nests_past_the_depth_bound_is_500_invalid_did_update
     );
     let resp = handle(
         &post_full(&resolve_path(VALID_DID), at_bound.as_bytes()),
-        &Untouchable,
+        &ok(),
     );
-    assert_eq!(resp.status, 400, "{}", error_detail(&resp));
-    assert_error_result(&resp, INVALID_OPTIONS);
-    assert_eq!(
-        error_detail(&resp),
-        "sidecar does not parse as sidecar data"
-    );
+    assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
+    assert_success_result(&resp);
 }
 
 /// A body nested past the bound anywhere but under the sidecar's genesis
@@ -1531,7 +1671,8 @@ fn post_deep_genesis_with_a_bad_version_id_gets_the_depth_refusal() {
         assert_eq!(resp.status, 400, "{body}");
         assert_error_result(&resp, INVALID_OPTIONS);
         assert!(
-            error_detail(&resp).contains("versionId must be a positive integer"),
+            error_detail(&resp)
+                .contains("versionId must be a string of ASCII digits that does not start with 0"),
             "{body}"
         );
     }
@@ -1550,51 +1691,10 @@ const MISSING_UPDATE_DATA: &str = "https://btcr2.dev/ns#MISSING_UPDATE_DATA";
 /// announced hash in the detail and no operator diagnostic.
 #[test]
 fn resolve_without_the_sidecar_is_400_missing_update_data() {
-    use did_btcr2::identifier::Network;
-
-    let client =
-        did_btcr2_client::Client::new("http://fake".to_string(), CountingTransport::default());
-    let document = client
-        .create(&did_btcr2::KeyPair::generate().public_key, Network::Regtest)
-        .expect("a key-based document is created offline");
-    let did = document.as_ref()["id"]
-        .as_str()
-        .expect("the document names its DID")
-        .to_string();
-    let beacon = document
-        .beacons()
-        .next()
-        .expect("a key-based document declares beacons");
+    let (did, beacon) = generated_did_and_beacon();
     let announced = "11".repeat(32);
-    // A confirmed transaction that spends from the beacon address and ends in
-    // a 32-byte OP_RETURN: a signal announcing the update hash `announced`.
-    let signal = json!({
-        "txid": "22".repeat(32),
-        "version": 2,
-        "locktime": 0,
-        "vin": [{
-            "txid": "33".repeat(32),
-            "vout": 0,
-            "is_coinbase": false,
-            "scriptsig": "",
-            "sequence": 4_294_967_295u32,
-            "prevout": {
-                "scriptpubkey": beacon.address().script_pubkey().to_hex_string(),
-                "value": 0,
-            },
-        }],
-        "vout": [{ "scriptpubkey": format!("6a20{announced}"), "value": 0 }],
-        "size": 0,
-        "weight": 0,
-        "fee": 0,
-        "status": {
-            "confirmed": true,
-            "block_height": 100,
-            "block_hash": "00".repeat(32),
-            "block_time": 1_700_000_100,
-        },
-    });
-    let transport = CountingTransport::signalling(beacon.address().to_string(), signal);
+    let transport =
+        CountingTransport::signalling(beacon.address.clone(), signal_tx(&beacon, &announced));
 
     for (form, request) in [
         ("GET", get(&resolve_path(&did), &[])),
@@ -1616,7 +1716,7 @@ fn resolve_without_the_sidecar_is_400_missing_update_data() {
     assert!(
         paths
             .iter()
-            .any(|p| *p == format!("/address/{}/txs", beacon.address())),
+            .any(|p| *p == format!("/address/{}/txs", beacon.address)),
         "the beacon's history was read: {paths:?}"
     );
 }

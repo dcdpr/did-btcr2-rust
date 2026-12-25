@@ -26,8 +26,13 @@
 //! (`Tree::smt_proof`), a tree holding a DID's leaf among a cohort of others
 //! (`Tree::cohort`, and `honest_cohort` with the shared nonce), and proofs
 //! altered at the sidecar boundary: a replaced `id` (`with_id`), an `id` with
-//! non-zero pad bits (`with_pad_bit_id`) and the `updateId`-only rewrite of a
-//! proof (`update_id_only_rewrite`); and what the resolver's SMT Beacon arm
+//! non-zero pad bits (`with_pad_bit_id`), any one member replaced or removed
+//! (`with_proof_member`), every entry a resolver ignores
+//! (`proofs_whose_id_does_not_decode`) or takes as a proof that does not verify
+//! (`malformed_proofs`), and the `updateId`-only rewrite of a proof
+//! (`update_id_only_rewrite`); the base64url texts this crate's decoder
+//! refuses though a lenient one reads them (`with_pad_bit`,
+//! `non_canonical_base64url`); and what the resolver's SMT Beacon arm
 //! decides for a sidecar, by the resolver's own code
 //! (`sidecar_smt_announcement`), for tests that compare a copy of that rule
 //! with it.
@@ -42,7 +47,8 @@ use crate::identifier::{
 };
 use crate::resolver::Announced;
 use crate::smt::{
-    LEVELS, SmtProof, bit_at, cached_zero, concat_hash, leaf_index, leaf_value, put_bit, walk,
+    LEVELS, SmtProof, SmtProofError, bit_at, cached_zero, concat_hash, leaf_index, leaf_value,
+    put_bit, walk,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -358,28 +364,157 @@ pub fn with_pad_bit_id(mut proof: Value) -> Value {
     let object = proof
         .as_object_mut()
         .expect("an SMT Proof is a JSON object");
-    let mut text = object
-        .get("id")
-        .and_then(Value::as_str)
-        .expect("an SMT Proof's id is a string")
-        .as_bytes()
-        .to_vec();
+    let text = with_pad_bit(
+        object
+            .get("id")
+            .and_then(Value::as_str)
+            .expect("an SMT Proof's id is a string"),
+    );
+    object.insert("id".to_owned(), text.into());
+    proof
+}
+
+/// `text` with the lowest pad bit of its last symbol set (RFC 4648 §3.5): the
+/// same bytes under a decoder that ignores pad bits. For the canonical
+/// base64url text, without padding, of bytes whose text has pad bits: a length
+/// that is not a multiple of 4.
+pub fn with_pad_bit(text: &str) -> String {
     assert!(
         matches!(text.len() % 4, 2 | 3),
-        "an id text with pad bits, {} symbols long",
+        "a text with pad bits, {} symbols long",
         text.len()
     );
     // The URL-safe alphabet (RFC 4648 §5), by symbol value.
     let alphabet = base64::alphabet::URL_SAFE.as_str().as_bytes();
-    let last = text.last_mut().expect("a non-empty id text");
+    let mut text = text.as_bytes().to_vec();
+    let last = text.last_mut().expect("a non-empty text");
     let index = alphabet
         .iter()
         .position(|symbol| symbol == last)
-        .expect("an id text in the URL-safe alphabet");
+        .expect("a text in the URL-safe alphabet");
+    assert_eq!(index & 1, 0, "a canonical text has zero pad bits");
     *last = alphabet[index | 1];
-    let text = String::from_utf8(text).expect("the URL-safe alphabet is ASCII");
-    object.insert("id".to_owned(), text.into());
+    String::from_utf8(text).expect("the URL-safe alphabet is ASCII")
+}
+
+/// The three forms of `text`, the canonical base64url text of some bytes, that
+/// are not base64url without padding, each named: an `=` appended, a symbol
+/// outside the URL-safe alphabet, and non-zero pad bits that change no byte
+/// ([`with_pad_bit`], whose condition on the length applies).
+pub fn non_canonical_base64url(text: &str) -> [(&'static str, String); 3] {
+    [
+        ("an = pad", format!("{text}=")),
+        (
+            "a symbol outside the alphabet",
+            format!("+{}", text.get(1..).expect("an ASCII text")),
+        ),
+        ("pad bits that change no byte", with_pad_bit(text)),
+    ]
+}
+
+/// `proof` with `member` set to `value`, or removed when `value` is `None`.
+pub fn with_proof_member(mut proof: Value, member: &str, value: Option<Value>) -> Value {
+    let object = proof
+        .as_object_mut()
+        .expect("an SMT Proof is a JSON object");
+    match value {
+        Some(value) => object.insert(member.to_owned(), value),
+        None => object.remove(member),
+    };
     proof
+}
+
+/// The text of the string member `member` of `proof`.
+fn member_text<'a>(proof: &'a Value, member: &str) -> &'a str {
+    proof
+        .get(member)
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("the proof has a string {member:?}"))
+}
+
+/// The `smtProofs` entries, each named, that a resolver ignores because no
+/// `id` decodes from them (did-btcr2/src/operations/resolve.md:80-82): values
+/// that are not a proof at all, and `proof` with only its `id` changed.
+pub fn proofs_whose_id_does_not_decode(proof: &Value) -> Vec<(&'static str, Value)> {
+    let with = |value: Option<Value>| with_proof_member(proof.clone(), "id", value);
+    let mut entries = vec![
+        ("a number", Value::from(1)),
+        ("null", Value::Null),
+        ("an array", Value::Array(Vec::new())),
+        ("an empty object", Value::Object(Map::new())),
+        ("no id", with(None)),
+        ("an id that is a number", with(Some(Value::from(1)))),
+        ("a null id", with(Some(Value::Null))),
+    ];
+    entries.extend(
+        non_canonical_base64url(member_text(proof, "id"))
+            .map(|(form, text)| (form, with(Some(text.into())))),
+    );
+    entries
+}
+
+/// `proof` with one fault outside its `id`, once per fault, each named and
+/// with the error its parse gives: under a signalled root a resolver takes it
+/// as a proof that does not verify (did-btcr2/src/operations/resolve.md:181).
+/// `proof` must have a `nonce`, an `updateId` and a `hashes` entry.
+pub fn malformed_proofs(proof: &Value) -> Vec<(String, Value, SmtProofError)> {
+    let with = |member: &str, value: Option<Value>| with_proof_member(proof.clone(), member, value);
+    let mut proofs = Vec::new();
+    for member in ["nonce", "updateId", "collapsed"] {
+        let name = || member.to_owned();
+        for (form, text) in non_canonical_base64url(member_text(proof, member)) {
+            proofs.push((
+                format!("{member}: {form}"),
+                with(member, Some(text.into())),
+                SmtProofError::NotBase64url { name: name() },
+            ));
+        }
+        for (kind, value) in [("a number", Value::from(7)), ("null", Value::Null)] {
+            proofs.push((
+                format!("{member}: {kind}"),
+                with(member, Some(value)),
+                SmtProofError::NotAString { name: name() },
+            ));
+        }
+    }
+    for member in ["collapsed", "hashes"] {
+        proofs.push((
+            format!("no {member}"),
+            with(member, None),
+            SmtProofError::MissingMember {
+                name: member.to_owned(),
+            },
+        ));
+    }
+    proofs.push((
+        "hashes: not an array".to_owned(),
+        with("hashes", Some("x".into())),
+        SmtProofError::HashesNotAnArray,
+    ));
+    let hashes = proof
+        .get("hashes")
+        .and_then(Value::as_array)
+        .expect("the proof has a hashes array");
+    let index = hashes.len().checked_sub(1).expect("a hashes entry");
+    let with_last = |entry: Value| {
+        let mut hashes = hashes.clone();
+        hashes[index] = entry;
+        with("hashes", Some(Value::Array(hashes)))
+    };
+    proofs.push((
+        "a hashes entry: a number".to_owned(),
+        with_last(Value::from(7)),
+        SmtProofError::HashNotAString { index },
+    ));
+    let last = hashes[index].as_str().expect("a hashes entry is a string");
+    for (form, text) in non_canonical_base64url(last) {
+        proofs.push((
+            format!("a hashes entry: {form}"),
+            with_last(text.into()),
+            SmtProofError::HashNotBase64url { index },
+        ));
+    }
+    proofs
 }
 
 /// The `updateId`-only rewrite of `proof`: no `nonce`, `updateId` set to the
@@ -487,7 +622,7 @@ fn json(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use crate::smt::{SmtProofError, SmtVerifyError};
+    use crate::smt::SmtVerifyError;
 
     /// The root `proof`'s own decoded members walk to, for `did`.
     fn walked_root(proof: &SmtProof, did: &Did) -> [u8; SHA256_HASH_LEN] {
@@ -731,6 +866,40 @@ mod tests {
         rest.remove("id");
         original_rest.remove("id");
         assert_eq!(rest, original_rest);
+    }
+
+    /// The three non-canonical forms of a hash's text are refused by the
+    /// crate's hash decoder, and the pad-bit form has the same bytes under a
+    /// decoder that allows trailing bits, for a last byte of zero or not.
+    #[test]
+    fn the_non_canonical_forms_are_refused_and_the_pad_bit_form_keeps_the_bytes() {
+        use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+        let lenient = GeneralPurpose::new(
+            &base64::alphabet::URL_SAFE,
+            GeneralPurposeConfig::new()
+                .with_decode_allow_trailing_bits(true)
+                .with_decode_padding_mode(DecodePaddingMode::RequireNone),
+        );
+        for hash in [[0x00; SHA256_HASH_LEN], [0x5a; SHA256_HASH_LEN]] {
+            let text = URL_SAFE_NO_PAD.encode(hash);
+            let decoded = crate::identifier::decode_hash_text(&text);
+            assert_eq!(
+                decoded.expect("the canonical text decodes"),
+                Sha256Hash::from(hash)
+            );
+            for (form, changed) in non_canonical_base64url(&text) {
+                assert_ne!(changed, text, "{form}");
+                assert!(
+                    matches!(
+                        crate::identifier::decode_hash_text(&changed),
+                        Err(crate::identifier::HashTextError::NotBase64url(_))
+                    ),
+                    "{form}: {changed}"
+                );
+            }
+            let same_bytes = lenient.decode(with_pad_bit(&text));
+            assert_eq!(same_bytes.expect("pad bits are allowed here"), hash);
+        }
     }
 
     /// The `updateId`-only rewrite of a valid proof verifies for the same DID

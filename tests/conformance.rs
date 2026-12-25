@@ -1477,14 +1477,16 @@ const CURATED: &[ConformanceRow] = &[
         // that is padded or holds a symbol outside the URL-safe alphabet, and
         // an `updateId` or `hashes` entry with non-zero pad bits, member by
         // member (an `id` with non-zero pad bits is ignored instead,
-        // `resolve.md:ignore-smt-proof-with-non-zero-pad-bits`). The sidecar
-        // boundary refuses such a proof as INVALID_OPTIONS. The vector driver
+        // `resolve.md:ignore-smt-proof-with-non-zero-pad-bits`). A malformed
+        // `updateId` or `hashes` entry makes a signal for the proof's root
+        // INVALID_SIGNAL_DATA when no other proof under it verifies, and a
+        // proof whose `id` does not decode is ignored. The vector driver
         // resolves the SMT test vectors, whose proofs carry well-formed
         // members.
         status: Status::Covered {
             tests: &[
                 "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-                "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options",
+                "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
                 "resolver::tests::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
@@ -1498,9 +1500,9 @@ const CURATED: &[ConformanceRow] = &[
                         &["smt::tests::every_smt_proof_parse_fault_is_its_own_variant"],
                     ),
                     (
-                        "ErrorCode::InvalidOptions",
+                        "ErrorCode::InvalidSignalData",
                         &[
-                            "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options",
+                            "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
                         ],
                     ),
                 ],
@@ -1513,14 +1515,14 @@ const CURATED: &[ConformanceRow] = &[
         keyword: "MUST",
         prefix: "- `nonce`: optional 256-bit nonce, one for each index in each [beacon signal]. m",
         // The SMT Proof parse refuses a `nonce` that is padded, holds a symbol
-        // outside the URL-safe alphabet or has non-zero pad bits, and the
-        // sidecar boundary refuses such a proof as INVALID_OPTIONS. The vector
-        // driver resolves the SMT test vectors, whose proofs carry
+        // outside the URL-safe alphabet or has non-zero pad bits, and a signal
+        // for such a proof's root is INVALID_SIGNAL_DATA when no other proof
+        // under it verifies. The vector driver resolves the SMT test vectors, whose proofs carry
         // well-formed nonces.
         status: Status::Covered {
             tests: &[
                 "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-                "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options",
+                "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
                 "resolver::tests::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
@@ -1530,9 +1532,9 @@ const CURATED: &[ConformanceRow] = &[
                         &["smt::tests::every_smt_proof_parse_fault_is_its_own_variant"],
                     ),
                     (
-                        "ErrorCode::InvalidOptions",
+                        "ErrorCode::InvalidSignalData",
                         &[
-                            "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options",
+                            "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
                         ],
                     ),
                 ],
@@ -1551,8 +1553,9 @@ const CURATED: &[ConformanceRow] = &[
         // each such level. Bit `i` is `bitAt(i)`, counted from the most
         // significant bit of the first byte. The SMT Proof parse refuses a
         // `collapsed` that is padded, holds a symbol outside the URL-safe
-        // alphabet or has non-zero pad bits, and the sidecar boundary refuses
-        // such a proof as INVALID_OPTIONS. The vector driver resolves the SMT
+        // alphabet or has non-zero pad bits, and a signal for such a proof's
+        // root is INVALID_SIGNAL_DATA when no other proof under it verifies.
+        // The vector driver resolves the SMT
         // test vectors, whose proofs carry well-formed bitmaps.
         status: Status::Covered {
             tests: &[
@@ -1561,7 +1564,7 @@ const CURATED: &[ConformanceRow] = &[
                 "smt::tests::an_uncollapsed_cached_zero_fails_verification",
                 "smt::tests::bit_at_counts_from_the_most_significant_bit_of_the_first_byte",
                 "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-                "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options",
+                "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
                 "resolver::tests::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
@@ -1585,9 +1588,9 @@ const CURATED: &[ConformanceRow] = &[
                         &["smt::tests::every_smt_proof_parse_fault_is_its_own_variant"],
                     ),
                     (
-                        "ErrorCode::InvalidOptions",
+                        "ErrorCode::InvalidSignalData",
                         &[
-                            "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options",
+                            "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
                         ],
                     ),
                 ],
@@ -1601,15 +1604,15 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "- `hashes`: array of the sha-256 hashes of the non-empty sibling nodes on the pa",
         // The SMT Proof parse refuses a `hashes` entry that is padded, holds a
         // symbol outside the URL-safe alphabet or has non-zero pad bits,
-        // naming its index, and the sidecar boundary refuses such a proof as
-        // INVALID_OPTIONS. `hashes` carries only non-empty siblings:
+        // naming its index, and a signal for such a proof's root is
+        // INVALID_SIGNAL_DATA when no other proof under it verifies. `hashes` carries only non-empty siblings:
         // verification fails for an entry that is the cached zero of an
         // uncollapsed level. The vector driver resolves the SMT test vectors,
         // whose proofs carry well-formed entries.
         status: Status::Covered {
             tests: &[
                 "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-                "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options",
+                "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
                 "smt::tests::an_uncollapsed_cached_zero_fails_verification",
                 "resolver::tests::op_vectors_resolve_matches_output",
             ],
@@ -1624,9 +1627,9 @@ const CURATED: &[ConformanceRow] = &[
                         &["smt::tests::an_uncollapsed_cached_zero_fails_verification"],
                     ),
                     (
-                        "ErrorCode::InvalidOptions",
+                        "ErrorCode::InvalidSignalData",
                         &[
-                            "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options",
+                            "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
                         ],
                     ),
                 ],
@@ -1638,58 +1641,85 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "- `versionid`: optional ascii string representation of the specific version of a",
-        status: Status::Gap(
-            "the HTTP binding takes `versionId` as a string of ASCII digits but accepts a leading zero \
-             (`007`) and a value above 2^53 - 1 (up to 2^64 - 1), and in a POST body a JSON number too; \
-             the core's `version_id: Option<NonZeroU64>` carries a value above 2^53 - 1",
-        ),
+        // The core's `VersionId` is the only reader of the option's text. It
+        // takes ASCII digits that do not start with `0`, up to 2^53 - 1, and
+        // the test refuses a leading zero, a sign, any other character and a
+        // value above the bound as INVALID_OPTIONS.
+        status: Status::Covered {
+            tests: &["options::tests::version_id_follows_its_lexical_rule"],
+            rejection: Rejection::Rejects {
+                errors: &[(
+                    "ErrorCode::InvalidOptions",
+                    &["options::tests::version_id_follows_its_lexical_rule"],
+                )],
+            },
+        },
     },
     ConformanceRow {
         id: "data-structures.md:version-time-lexical-form",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "- `versiontime`: optional xml datetime normalized to utc without sub-second deci",
-        status: Status::Gap(
-            "the HTTP binding accepts any RFC 3339 timestamp and normalizes it to UTC, so a UTC offset \
-             other than `Z` and fractional seconds are accepted",
-        ),
+        // The core's `VersionTime` is the only reader of the option's text. The
+        // test accepts `YYYY-MM-DDThh:mm:ssZ` and refuses an offset, a
+        // fraction, a lowercase or missing `T` or `Z`, hour 24, second 60 and
+        // a date that does not exist as INVALID_OPTIONS.
+        status: Status::Covered {
+            tests: &["options::tests::version_time_has_one_form"],
+            rejection: Rejection::Rejects {
+                errors: &[(
+                    "ErrorCode::InvalidOptions",
+                    &["options::tests::version_time_has_one_form"],
+                )],
+            },
+        },
     },
     ConformanceRow {
         id: "data-structures.md:min-conf-lexical-form",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "- `minconf`: optional positive integer (minimum `1`). it must be either a string",
-        status: Status::Gap(
-            "the HTTP binding accepts a string with a leading zero (`06`), and refuses a JSON number \
-             written with a fraction (`6.0`) and a value above 2^32 - 1, which the specification allows; \
-             the core's `min_conf: Option<NonZeroU32>` cannot carry a value above 2^32 - 1",
-        ),
+        // The core's `MinConf` is the only reader of the option. The first test
+        // holds its text form to the rule of `versionId`; the second accepts a
+        // JSON number with an integer value (`6`, `6.0`) and refuses one with
+        // a fraction, one outside 1 to 2^53 - 1 and any other JSON type. Every
+        // refusal is INVALID_OPTIONS.
+        status: Status::Covered {
+            tests: &[
+                "options::tests::min_conf_follows_its_lexical_rule",
+                "options::tests::min_conf_json_number_needs_an_integer_value",
+            ],
+            rejection: Rejection::Rejects {
+                errors: &[(
+                    "ErrorCode::InvalidOptions",
+                    &[
+                        "options::tests::min_conf_follows_its_lexical_rule",
+                        "options::tests::min_conf_json_number_needs_an_integer_value",
+                    ],
+                )],
+            },
+        },
     },
     ConformanceRow {
         id: "data-structures.md:sidecar-object-shape",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "- `sidecar`: [sidecar data (data structure)]. it must be a json object with no `",
-        // Sidecar data that is not a JSON object, and an `updates`,
-        // `casUpdates` or `smtProofs` member that is not an array, are
-        // refused as INVALID_OPTIONS.
-        status: Status::Partial {
+        // Sidecar data that is not a JSON object, a `null` member, and an
+        // `updates`, `casUpdates` or `smtProofs` member that is not an array,
+        // are refused as INVALID_OPTIONS.
+        status: Status::Covered {
             tests: &[
                 "document::tests::sidecar_data_is_an_object_not_an_array",
-                "document::tests::sidecar_update_refusal_keeps_its_reason",
-                "document::tests::every_cas_updates_fault_refuses_the_sidecar_as_invalid_options",
-                "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options",
+                "document::tests::a_null_sidecar_member_is_invalid_options",
+                "document::tests::a_sidecar_array_member_must_be_an_array",
             ],
-            missing: "the refusal of a `null` member: a `null` `casUpdates` or `smtProofs` is \
-                      read as absent (`cas_updates_null_or_absent_is_none`, \
-                      `smt_proofs_null_or_absent_is_none`)",
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidOptions",
                     &[
-                        "document::tests::sidecar_update_refusal_keeps_its_reason",
-                        "document::tests::every_cas_updates_fault_refuses_the_sidecar_as_invalid_options",
-                        "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options",
+                        "document::tests::a_null_sidecar_member_is_invalid_options",
+                        "document::tests::a_sidecar_array_member_must_be_an_array",
                     ],
                 )],
             },
@@ -2011,10 +2041,11 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/operations/resolve.md",
         keyword: "MUST",
         prefix: "whether or not it builds `smt_lookup_table`, the resolver must ignore a proof in",
-        // The sidecar parse ignores a proof whose `id` has non-zero pad bits
-        // (RFC 4648 §3.5): it is left out of the lookup table keyed by decoded
-        // `id`, counted, and kept so the sidecar re-serializes verbatim,
-        // whatever its other members hold (did-btcr2#390). The parse reports
+        // The crate ignores a proof whose `id` does not decode for any reason,
+        // non-zero pad bits (RFC 4648 §3.5) among them: it is left out of the
+        // lookup table keyed by decoded `id`, counted, and kept so the sidecar
+        // re-serializes verbatim, whatever its other members hold
+        // (did-btcr2#390). The parse reports
         // such an `id` as its own fault, distinct from a malformed one. The
         // resolver counts the ignored proofs in the MISSING_UPDATE_DATA detail
         // of a root left with no proof. No test-suite set has a proof with a
@@ -2024,6 +2055,7 @@ const CURATED: &[ConformanceRow] = &[
             tests: &[
                 "document::tests::a_proof_whose_id_has_non_zero_pad_bits_is_ignored_and_kept",
                 "smt::tests::a_pad_bit_id_is_reported_whatever_the_other_members_hold",
+                "resolver::tests::an_smt_proof_whose_id_does_not_decode_is_ignored",
                 "resolver::tests::an_smt_root_whose_proofs_were_ignored_counts_them",
                 "resolver::tests::an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof",
                 "resolver::tests::op_vectors_resolve_matches_output",
@@ -2127,9 +2159,9 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/operations/resolve.md",
         keyword: "MUST",
         prefix: "* the resolver must hash the update with the [json document hashing] algorithm.",
-        // Sidecar arm, by construction: every `update_lookup_table` insertion
-        // keys by `Update::json_document_hash`, the JSON Document Hash of the wire JSON
-        // (`SidecarData::new`, `rebuild_lookup_table`, `push_update`), so an
+        // Sidecar arm, by construction: `build_update_lookup_table`, the one
+        // builder of the sidecar's `update_lookup_table`, keys each update by
+        // the JSON Document Hash of its wire JSON, so an
         // update that does not hash to the signal bytes is absent from the
         // table and the signal is MISSING_UPDATE_DATA; it is never applied.
         // Test code that inserts under a foreign hash (e.g.
@@ -2706,9 +2738,10 @@ fn render_matrix() -> String {
          - did-btcr2#429: an update or a CAS Announcement that is not a JSON object is\n  \
          `INVALID_DID_UPDATE` (resolve.md:165, :174, errors.md:21). The crate raises\n  \
          `INVALID_DID_UPDATE` for a CAS-fetched update or CAS Announcement that is not a JSON object\n  \
-         and for every other fault of fetched CAS Announcement content. A sidecar `updates` or\n  \
-         `casUpdates` entry that is not a JSON object still fails the whole sidecar as\n  \
-         `INVALID_OPTIONS`, because the crate checks the sidecar's contents before resolution starts.\n\
+         and for every other fault of fetched CAS Announcement content, except a malformed entry for\n  \
+         a DID other than the resolved one, which has no effect (resolve.md:174). It raises the same\n  \
+         code for a sidecar `updates` or `casUpdates` entry that is not a JSON object when a signal\n  \
+         announces it; one that no signal announces has no effect (resolve.md:64).\n\
          - did-btcr2#396: a DID document's conformance does not include checking a verification\n  \
          method against its `type`, and only the signing method's material is checked\n  \
          (data-structures.md:55, no RFC 2119 keyword, so no row). The crate checks only the signing\n  \
@@ -2722,8 +2755,27 @@ fn render_matrix() -> String {
          `LATE_PUBLISHING`. The crate drops the remaining updates past the deactivated version and\n  \
          reports a conflicting duplicate of the deactivating update as `LATE_PUBLISHING`.\n\
          - did-btcr2#430: the forms of the resolution options (data-structures.md:344-347, rows\n  \
-         below), and sidecar contents checked where resolution uses them. The crate checks the\n  \
-         sidecar's contents before resolution starts.\n\n",
+         below), and sidecar contents checked where resolution uses them. The crate judges an\n  \
+         update, from the sidecar or fetched, when a signal announces it (a JSON object, a\n  \
+         `targetVersionId` that reads, I-JSON numbers), and its `sourceHash`, `targetHash`, proof\n  \
+         and patch when it applies it. It judges a CAS Announcement, from the sidecar or fetched,\n  \
+         when a signal announces it, by the resolved DID's entry alone. It ignores an `smtProofs`\n  \
+         entry whose `id` does not decode, since proofs are found by their decoded `id`\n  \
+         (resolve.md:80), and takes one with another fault as a proof that does not verify, so\n  \
+         `INVALID_SIGNAL_DATA` only when a signal carries its root and no other proof under it\n  \
+         verifies (resolve.md:181). One exception remains. Sidecar text that repeats a member name,\n  \
+         that nests past the depth bound (Implementation limits, below), or that the JSON parser\n  \
+         refuses is refused whole as `INVALID_OPTIONS`, before any entry is judged, even when the\n  \
+         fault sits in an entry no signal names, although unused sidecar data has no effect on the\n  \
+         result (resolve.md:64). The exception is deliberate. A parsed value keeps only the last of\n  \
+         two equal member names, so such an entry has no reliable JSON Document Hash (RFC 8785 §3.1\n  \
+         requires I-JSON), and the JSON parser stops at 127 levels of nesting. Two of the texts the\n  \
+         parser refuses follow the grammar of RFC 8259: a number with no finite double, such as\n  \
+         `1e400`, and an escape for a lone surrogate. Neither is I-JSON, so no update or CAS\n  \
+         Announcement that holds one has a hash a signal could carry. The number is refused only\n  \
+         while no crate in the build turns on serde_json's `arbitrary_precision` feature: with it\n  \
+         the sidecar is read, and no signal can name such an entry. An update or a CAS Announcement\n  \
+         fetched by its hash is `INVALID_DID_UPDATE` for the same faults.\n\n",
     );
 
     // Matrix table
@@ -2839,10 +2891,9 @@ fn render_matrix() -> String {
          JSON parser's own nesting limit: a genesis document or CAS Announcement fetched by its \
          hash, at the bound itself; an update fetched by its hash, `{update_extra}` more levels \
          for its envelope; sidecar text, `{sidecar_extra}` more | `INVALID_DID_DOCUMENT` \
-         (genesis: fetched, or a sidecar one whose hash matches), `INVALID_DID_UPDATE` (update, \
-         in the sidecar or fetched, and a fetched CAS Announcement), `INVALID_OPTIONS` (sidecar \
-         text whose genesis document nests past its envelope, refused before its hash, and \
-         anywhere else in a sidecar), at any depth |\n\
+         (genesis: fetched, or a sidecar one whose hash matches), `INVALID_DID_UPDATE` (a fetched \
+         update or CAS Announcement), `INVALID_OPTIONS` (sidecar text, wherever it nests too \
+         deep, an `updates` entry included, before any hash is computed), at any depth |\n\
          | JSON Patch operations per update | `{ops}` | Update parser and update construction | \
          `INVALID_DID_UPDATE` |\n\
          | Beacons per DID document | `{beacons}` | Before each Find Beacon Signals round, \
@@ -2910,13 +2961,13 @@ fn render_matrix() -> String {
          numbers are all expressible as doubles, and §5 requires an application that signs or\n\
          verifies to check that before acting on received data. This crate refuses an integer that\n\
          no double holds exactly, such as `9007199254740993` (2^53 + 1), at any depth: in a signed\n\
-         update (`INVALID_DID_UPDATE` from the update parser; inside sidecar data the sidecar does\n\
-         not parse, as for any malformed update), in a DID document (`INVALID_DID_DOCUMENT`; a\n\
-         sidecar genesis document is checked before its hash is compared, and refused as\n\
-         `INVALID_OPTIONS`, as a hash mismatch is, since its hash cannot vouch for it), and when\n\
-         constructing an update (refused before signing). Without the check `9007199254740993` and\n\
-         `9007199254740992` share a canonical form, a hash and a signature, yet resolve to\n\
-         different documents.\n\n",
+         update (`INVALID_DID_UPDATE` from the update parser; a sidecar `updates` entry gets it when\n\
+         a signal announces it, and has no effect otherwise), in a DID document\n\
+         (`INVALID_DID_DOCUMENT`; a sidecar genesis document is checked before its hash is\n\
+         compared, and refused as `INVALID_OPTIONS`, as a hash mismatch is, since its hash cannot\n\
+         vouch for it), and when constructing an update (refused before signing). Without the\n\
+         check `9007199254740993` and `9007199254740992` share a canonical form, a hash and a\n\
+         signature, yet resolve to different documents.\n\n",
     );
     out.push_str(
         "A decimal or exponent literal is accepted and canonicalized as the double it rounds to, as\n\
