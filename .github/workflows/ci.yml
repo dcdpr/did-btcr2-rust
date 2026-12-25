@@ -10,7 +10,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   # Bumped by hand, together with advisories.yml: Dependabot does not track it.
-  CARGO_DENY_VERSION: "0.20.2"
+  CARGO_DENY_VERSION: "0.22.3"
 
 jobs:
   fmt:

@@ -10,7 +10,7 @@ permissions:
 
 env:
   # Bumped by hand, together with ci.yml: Dependabot does not track it.
-  CARGO_DENY_VERSION: "0.20.2"
+  CARGO_DENY_VERSION: "0.22.3"
 
 jobs:
   # Runs the third-party code (install-action and the cargo-deny binary it downloads) with a
