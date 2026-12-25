@@ -7,6 +7,13 @@ on:
 permissions:
   contents: read
 
+# A new push to a branch or pull request cancels the run it replaces. Each push to main
+# gets a group of its own, so none is cancelled: deny-advisories compares a push to main
+# with the commit before it, and a cancelled run's manifest change would go unchecked.
+concurrency:
+  group: ci-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
   # Bumped by hand, together with advisories.yml: Dependabot does not track it.
