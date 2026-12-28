@@ -1,4 +1,3 @@
-#![warn(clippy::unwrap_used)]
 //! Panic-sweep policy: test code is exempted via clippy.toml.
 
 use crate::aggregate::{CasAnnouncement, CasAnnouncementError, CasUpdatesEntry};

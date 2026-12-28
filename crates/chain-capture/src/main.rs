@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! `chain-capture` — developer utility that records beacon-address transactions
 //! from a Bitcoin chain into local fixtures, and mints the scenarios those
 //! fixtures describe.

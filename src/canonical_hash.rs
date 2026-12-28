@@ -1,5 +1,3 @@
-#![warn(clippy::unwrap_used)]
-
 use crate::identifier::Sha256Hash;
 use serde_json::Value;
 

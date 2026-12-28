@@ -114,7 +114,9 @@ fn strip_braced_cites(s: &str) -> String {
                 break;
             }
         }
-        let ch = s[i..].chars().next().unwrap();
+        let Some(ch) = s[i..].chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }

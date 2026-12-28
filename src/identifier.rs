@@ -1,4 +1,3 @@
-#![warn(clippy::unwrap_used)]
 //! # DID:BTCR2 Encoding
 //!
 //! This crate provides encoding and decoding functionality for DID:BTCR2 identifiers

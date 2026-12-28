@@ -10,7 +10,6 @@
 //!
 //! Code here is library code when the feature is on, so the clippy exemptions
 //! for tests do not apply to it: it uses `expect`, never `unwrap`.
-#![warn(clippy::unwrap_used)]
 
 /// The SMT test tree and proof builder.
 pub mod smt;

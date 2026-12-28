@@ -1,5 +1,3 @@
-#![warn(clippy::unwrap_used)]
-
 //! BIP340 cryptosuite implementation.
 //!
 //! Panic-sweep policy: test code is exempted via clippy.toml.

@@ -9,6 +9,9 @@ publish = false
 name = "chain-capture"
 path = "src/main.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 did-btcr2.workspace = true
 did-btcr2-client.workspace = true

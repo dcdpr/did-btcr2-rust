@@ -48,6 +48,9 @@ include = [
 # The docs build with default features, so the test-only `test-support` items never render.
 rustdoc-args = ["--cfg", "docsrs"]
 
+[lints]
+workspace = true
+
 [dependencies]
 chrono.workspace = true
 hex.workspace = true
@@ -140,3 +143,11 @@ serde_json = "1"
 sha2 = "0.10"
 tiny_http = "0.12"
 ureq = "3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+unnameable_types = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"

@@ -89,9 +89,6 @@
 //! requested. An `x1` DID resolved without its genesis document in the
 //! sidecar is fetched by its genesis hash, which is the DID's own payload;
 //! update and announcement hashes link to the DID through the chain data.
-#![forbid(unsafe_code)]
-#![deny(missing_docs)]
-#![deny(unnameable_types)]
 
 pub mod aggregate;
 pub mod beacon;

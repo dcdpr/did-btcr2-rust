@@ -1,4 +1,3 @@
-#![warn(clippy::unwrap_used)]
 //! Signed updates: parsing, hashing, and what of an update is judged when.
 //!
 //! [`Update`] holds an update whose every member reads. Resolution needs less

@@ -5,7 +5,6 @@
 //! The resolver asks for content by SHA-256 hash; a caller that fetches it
 //! from content-addressed storage builds the CID here. Pure computation:
 //! nothing here reads or fetches anything.
-#![warn(clippy::unwrap_used)]
 
 use std::fmt;
 use std::str::FromStr;

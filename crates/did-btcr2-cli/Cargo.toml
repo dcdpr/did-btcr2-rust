@@ -12,6 +12,9 @@ path = "src/main.rs"
 # target/doc/did_btcr2/, and two rustdoc processes race on the same files.
 doc = false
 
+[lints]
+workspace = true
+
 [dependencies]
 did-btcr2.workspace = true
 did-btcr2-client.workspace = true

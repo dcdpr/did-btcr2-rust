@@ -1,4 +1,3 @@
-#![warn(clippy::unwrap_used)]
 //! Panic-sweep policy: legitimately fallible sites use Result;
 //! type-system-guaranteed sites use `.expect("<invariant>")` with a structural
 //! justification. Test code is exempted via clippy.toml's `allow-unwrap-in-tests`.

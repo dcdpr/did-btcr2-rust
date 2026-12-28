@@ -27,8 +27,6 @@
 //! cannot substitute it, because every byte is checked against the requested
 //! hash. The `did-btcr2` crate documentation gives the full account.
 
-#![forbid(unsafe_code)]
-
 use did_btcr2_resolver_http::{
     CACHE_CAPACITY, CACHE_TTL, CachingResolver, ClientResolver, GatewayConfigError,
     abort_on_unhandled_panic, serve,

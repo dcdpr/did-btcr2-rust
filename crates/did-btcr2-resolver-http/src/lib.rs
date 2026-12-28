@@ -31,9 +31,6 @@
 //! one through a `POST` to the resolver path on the same origin; serving it
 //! reaches no resolver either.
 
-#![forbid(unsafe_code)]
-#![deny(missing_docs)]
-
 mod accept;
 mod options;
 mod path;
