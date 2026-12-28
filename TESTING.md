@@ -68,11 +68,11 @@ a vector under `minted/` it checks against its committed chain fixture
 
 | Crate | Tests |
 |---|---|
-| `did-btcr2` | 979 lib + 35 conformance + 40 doctests |
-| `did-btcr2-client` | 192 + 10 cas-resolve + 1 e2e + 7 esplora-http + 11 gateway-http |
-| `did-btcr2-cli` | 122 + 2 broken-pipe + 12 cas-resolve + 4 cas-write + 2 version-and-help |
-| `chain-capture` | 407 + 18 gateway-credentials |
-| `did-btcr2-resolver-http` | 94 lib + 19 bin + 17 cas + 51 conformance + 5 demo + 10 fixtures + 14 guard + 2 panic + 23 post + 5 schema + 7 smoke + 5 doctests |
+| `did-btcr2` | 1065 lib + 42 conformance + 51 doctests |
+| `did-btcr2-client` | 198 + 10 cas-resolve + 1 e2e + 7 esplora-http + 13 gateway-http |
+| `did-btcr2-cli` | 126 + 2 broken-pipe + 13 cas-resolve + 4 cas-write + 2 version-and-help |
+| `chain-capture` | 408 + 18 gateway-credentials |
+| `did-btcr2-resolver-http` | 96 lib + 19 bin + 19 cas + 52 conformance + 5 demo + 10 fixtures + 14 guard + 2 panic + 24 post + 5 schema + 7 smoke + 5 doctests |
 
 Counts are copied from `cargo test` output; re-measure before editing them.
 
@@ -119,7 +119,7 @@ production transports keep honoring them:
 The core's hidden `test_support` module holds test code shared across the
 workspace (from now on: the SMT test tree and proof builder). The core's unit
 tests reach it through `cfg(test)`, without the feature. A member reaches it
-with `did-btcr2 = { path = "../..", features = ["test-support"] }` in its
+with `did-btcr2 = { workspace = true, features = ["test-support"] }` in its
 `[dev-dependencies]` only.
 `test_support::tests::no_workspace_member_turns_on_test_support_outside_its_dev_dependencies`
 runs `cargo metadata` and fails when a normal or build dependency entry
