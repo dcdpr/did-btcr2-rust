@@ -1,7 +1,9 @@
+//! The reconciliation of the vector ledger with the drivers.
+
 use super::*;
 
 /// The vector ledger's cross-cutting invariant: every discovered
-/// (vector x assertion) row is either driven by one of the drivers above or
+/// (vector x assertion) row is either driven by one of the drivers or
 /// carries a stated skip reason, every hand-written skip still matches a row
 /// that exists, and no row's two classifications contradict each other.
 ///

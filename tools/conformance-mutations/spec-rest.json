@@ -551,7 +551,7 @@
    "update::tests::unsigned_update_has_four_contexts",
    "update::tests::unsigned_update_field_set",
    "update::tests::unsigned_update_hashes_are_base64url_no_pad",
-   "resolver::tests::op_vectors_update_signs_to_expected_hashes"
+   "resolver::tests::vectors::update_rows::op_vectors_update_signs_to_expected_hashes"
   ]
  },
  {
@@ -569,7 +569,7 @@
    "update::tests::unsigned_update_has_four_contexts",
    "update::tests::unsigned_update_field_set",
    "update::tests::unsigned_update_hashes_are_base64url_no_pad",
-   "resolver::tests::op_vectors_update_signs_to_expected_hashes"
+   "resolver::tests::vectors::update_rows::op_vectors_update_signs_to_expected_hashes"
   ]
  },
  {

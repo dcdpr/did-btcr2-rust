@@ -151,7 +151,7 @@ walks `test-suite/` only, and the synthetic corpora under `fixtures/layout/`
 
 ### The six assertion kinds
 
-| Kind | What it asserts | Driver test (`src/resolver.rs`) |
+| Kind | What it asserts | Driver test (under `tests/vectors/`) |
 |---|---|---|
 | `derivation` | `create/input.json` → encoded DID equals `create/output.json.did` | `op_vectors_create_derives_expected_did` |
 | `genesis-key` | `other.json.genesisKeys.secret` derives `genesisKeys.public`, and every update step signs with the genesis secret or an `other.json.extraKeys` secret whose public key is the one the step's `sourceDocument` names | `op_vectors_create_genesis_key_corroborated` |
@@ -743,7 +743,7 @@ Three tests pin the store's contents:
   deleted object fails by name rather than as content the resolver could not
   find.
 - `the_cas_store_holds_exactly_what_the_driven_rows_request`
-  (`src/resolver.rs`): driving every positive resolve row of each network,
+  (`tests/vectors/cas_sets.rs`): driving every positive resolve row of each network,
   every hash a content round requests is in the store, and every object in the
   store is requested by some row.
 - `the_cas_store_holds_exactly_the_needed_objects` (chain-capture,
@@ -818,7 +818,7 @@ Tests worth grepping for:
 ## 9. When `test-suite/` is absent
 
 The operation-vector drivers **skip** rather than fail, via
-`discovered_vectors_or_skip` (`src/resolver.rs`). The minted-scenario tests still
+`discovered_vectors_or_skip` (`tests/vectors/drivers.rs`). The minted-scenario tests still
 run, because their fixtures are in-repo. The check of the suite's SMT Proofs,
 `test_vectors::every_smt_set_proof_verifies_or_fails_as_its_scenario_says`
 (every proof of a positive SMT-beacon set verifies; the altered proofs of n29 and

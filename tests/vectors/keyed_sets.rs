@@ -1,3 +1,6 @@
+//! Test sets with secrets, written at test time, and the driver rules they
+//! exercise.
+
 use super::*;
 
 // --- Keyed test sets ---------------------------------------------------

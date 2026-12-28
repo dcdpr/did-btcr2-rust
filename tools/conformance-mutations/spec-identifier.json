@@ -512,7 +512,7 @@
    "document::tests::deterministically_generate",
    "identifier::tests::test_encode_decode_key_based",
    "identifier::pinned_key_based_spec_example_tests::key_based_spec_example_encodes_from_the_generator_point",
-   "resolver::tests::op_vectors_create_derives_expected_did"
+   "resolver::tests::vectors::derivation::op_vectors_create_derives_expected_did"
   ]
  },
  {
@@ -530,7 +530,7 @@
    "document::tests::deterministically_generate",
    "identifier::tests::test_encode_decode_key_based",
    "identifier::pinned_key_based_spec_example_tests::key_based_spec_example_encodes_from_the_generator_point",
-   "resolver::tests::op_vectors_create_derives_expected_did"
+   "resolver::tests::vectors::derivation::op_vectors_create_derives_expected_did"
   ]
  },
  {

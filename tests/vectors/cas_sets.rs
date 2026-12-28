@@ -1,3 +1,5 @@
+//! The resolves of vector sets whose content comes from the CAS store.
+
 use super::*;
 
 /// A regtest set whose genesis document is fetched by hash and that

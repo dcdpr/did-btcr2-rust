@@ -1,3 +1,5 @@
+//! The create and genesis-key drivers.
+
 use super::*;
 
 /// CREATE driver: for EVERY vector discovered under `test-suite/` at

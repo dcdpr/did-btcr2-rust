@@ -7,7 +7,7 @@
    "smt::tests::bit_at_counts_from_the_most_significant_bit_of_the_first_byte",
    "smt::tests::the_spec_example_proof_with_nonce_and_update_id_verifies",
    "smt::tests::the_spec_example_proof_without_nonce_or_update_id_verifies",
-   "resolver::tests::op_vectors_resolve_matches_output"
+   "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ],
   "edits": [
    {
@@ -24,7 +24,7 @@
   "tests": [
    "smt::tests::the_spec_example_proof_with_nonce_and_update_id_verifies",
    "smt::tests::the_spec_example_proof_without_nonce_or_update_id_verifies",
-   "resolver::tests::op_vectors_resolve_matches_output"
+   "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ],
   "edits": [
    {
@@ -216,7 +216,7 @@
   "desc": "`smt_announced` uses an SMT Proof without verifying it for the DID instead of raising INVALID_SIGNAL_DATA when verification fails (did-btcr2/src/operations/resolve.md:181): every candidate counts as verified",
   "tests": [
    "resolver::tests::an_smt_proof_that_does_not_verify_is_invalid_signal_data",
-   "resolver::tests::op_vectors_resolve_matches_output"
+   "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ],
   "edits": [
    {
@@ -233,7 +233,7 @@
   "tests": [
    "smt::tests::the_cached_zero_of_level_0_is_the_hash_of_64_zero_bytes",
    "smt::tests::the_spec_example_trees_rebuild_to_their_proof_ids",
-   "resolver::tests::op_vectors_resolve_matches_output"
+   "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ],
   "edits": [
    {
@@ -325,7 +325,7 @@
   "desc": "`leaf_value` hashes a nonce-only leaf's `nonce` once instead of twice (did-btcr2/src/algorithms.md:186): `(Some(nonce), None) => hash(nonce).to_vec(),` (reachability)",
   "tests": [
    "smt::tests::the_spec_example_trees_rebuild_to_their_proof_ids",
-   "resolver::tests::op_vectors_resolve_matches_output"
+   "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ],
   "edits": [
    {
@@ -341,7 +341,7 @@
   "desc": "`leaf_value` hashes an `updateId`-only leaf's `updateId` instead of taking it as the leaf (did-btcr2/src/algorithms.md:187): `(None, Some(update_id)) => hash(update_id).to_vec(),` (reachability)",
   "tests": [
    "smt::tests::the_spec_example_trees_rebuild_to_their_proof_ids",
-   "resolver::tests::op_vectors_resolve_matches_output"
+   "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ],
   "edits": [
    {
@@ -357,7 +357,7 @@
   "desc": "`leaf_value` concatenates `updateId` before `hash(nonce)` in a leaf with both (did-btcr2/src/algorithms.md:185): `concat_hash(update_id, &hash(nonce))` (reachability)",
   "tests": [
    "smt::tests::the_spec_example_trees_rebuild_to_their_proof_ids",
-   "resolver::tests::op_vectors_resolve_matches_output"
+   "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ],
   "edits": [
    {
@@ -373,7 +373,7 @@
   "desc": "`walk` puts the sibling on the right for a `1` bit of the leaf index as for a `0` bit, instead of on the left (did-btcr2/src/algorithms.md:190, :233-237): `concat_hash(current, sibling)` in both branches (reachability)",
   "tests": [
    "smt::tests::the_spec_example_trees_rebuild_to_their_proof_ids",
-   "resolver::tests::op_vectors_resolve_matches_output"
+   "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ],
   "edits": [
    {
@@ -389,7 +389,7 @@
   "desc": "`walk` takes a collapsed level's cached zero at the bit position `i` instead of the height `n` (did-btcr2/src/algorithms.md:226): `cached_zero(i)` (reachability)",
   "tests": [
    "smt::tests::the_spec_example_trees_rebuild_to_their_proof_ids",
-   "resolver::tests::op_vectors_resolve_matches_output"
+   "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ],
   "edits": [
    {
@@ -405,7 +405,7 @@
   "desc": "`leaf_index` hashes the DID without its `did:btcr2:` prefix instead of the whole DID string (did-btcr2/src/algorithms.md:145, :190): `hash(did.encode().trim_start_matches(\"did:btcr2:\").as_bytes())` (reachability)",
   "tests": [
    "smt::tests::the_spec_example_trees_rebuild_to_their_proof_ids",
-   "resolver::tests::op_vectors_resolve_matches_output"
+   "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ],
   "edits": [
    {
@@ -436,7 +436,7 @@
   "label": "smt-k",
   "desc": "`SmtProof::from_json_value` keeps the text of `nonce` instead of its decoded bytes (did-btcr2/src/algorithms.md:147): `Some(decode_member(\"nonce\", text).map(|_| text.as_bytes().to_vec())?)` (reachability)",
   "tests": [
-   "resolver::tests::op_vectors_resolve_matches_output"
+   "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ],
   "edits": [
    {
@@ -513,7 +513,7 @@
   "desc": "`bit_at` reads the bits of a byte from the least significant end (did-btcr2/src/algorithms.md:147): `(byte >> (i % 8)) & 1 == 1` (reachability)",
   "tests": [
    "smt::tests::bit_at_counts_from_the_most_significant_bit_of_the_first_byte",
-   "resolver::tests::op_vectors_resolve_matches_output"
+   "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ],
   "edits": [
    {
@@ -591,7 +591,7 @@
   "label": "smt-n",
   "desc": "`SmtProof::from_json_value` keeps the text of each `hashes` entry instead of its decoded bytes (did-btcr2/src/algorithms.md:147): `decode_base64url(text).map(|_| text.as_bytes().to_vec())` (reachability)",
   "tests": [
-   "resolver::tests::op_vectors_resolve_matches_output"
+   "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ],
   "edits": [
    {
@@ -670,7 +670,7 @@
   "label": "smt-j",
   "desc": "`SmtProof::from_json_value` keeps the text of `id` instead of its decoded bytes (did-btcr2/src/algorithms.md:147): `decode_base64url(id_text).map(|_| id_text.as_bytes().to_vec())` (reachability)",
   "tests": [
-   "resolver::tests::op_vectors_resolve_matches_output"
+   "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ],
   "edits": [
    {
@@ -720,7 +720,7 @@
    "resolver::tests::an_smt_root_with_no_proof_is_missing_update_data",
    "resolver::tests::a_proof_whose_id_is_not_32_bytes_never_matches_a_root",
    "resolver::tests::an_smt_signal_with_no_proof_in_the_sidecar_is_missing_update_data_without_a_content_round",
-   "resolver::tests::op_vectors_resolve_matches_output"
+   "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ],
   "edits": [
    {
@@ -801,7 +801,7 @@
   "label": "smt-aq",
   "desc": "`SmtProofEntry::from` ignores every SMT Proof as if its `id` did not decode, so the driven SMT positives fail (reachability)",
   "tests": [
-   "resolver::tests::op_vectors_resolve_matches_output"
+   "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ],
   "edits": [
    {
@@ -819,7 +819,7 @@
    "resolver::tests::an_smt_beacon_is_requested_like_a_singleton_beacon",
    "resolver::tests::an_smt_signal_whose_proof_and_update_are_in_the_sidecar_resolves_without_content",
    "resolver::tests::an_smt_beacon_an_update_adds_is_scanned_and_its_signal_applies",
-   "resolver::tests::op_vectors_resolve_matches_output"
+   "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ],
   "edits": [
    {

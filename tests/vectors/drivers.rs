@@ -1,3 +1,9 @@
+//! The drivers that hold the crate to the vector sets, with their self-tests,
+//! and the helpers they share.
+//!
+//! `src/resolver/tests.rs` includes this file through `#[path]`, so the drivers
+//! are unit tests of the core and may use its crate-private items.
+
 mod cas_sets;
 mod coverage;
 mod derivation;

@@ -1,3 +1,6 @@
+//! The resolve drivers over the synthetic corpora of `fixtures/layout/`:
+//! options, late codes, forks, and withheld updates and genesis documents.
+
 use super::*;
 
 /// The set of the `options` synthetic corpus: the minted four-version

@@ -28,7 +28,7 @@
    }
   ],
   "tests": [
-   "resolver::tests::op_vectors_resolve_matches_output"
+   "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ]
  },
  {
@@ -43,7 +43,7 @@
    }
   ],
   "tests": [
-   "resolver::tests::op_vectors_resolve_matches_output"
+   "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ]
  },
  {
@@ -73,7 +73,7 @@
    }
   ],
   "tests": [
-   "resolver::tests::op_vectors_resolve_matches_output"
+   "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ]
  },
  {
@@ -121,7 +121,7 @@
    "resolver::tests::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content",
    "resolver::tests::an_announcement_and_its_update_only_in_content_take_two_content_rounds",
    "resolver::tests::an_announcement_entry_is_compared_with_the_update_json_document_hash",
-   "resolver::tests::op_vectors_resolve_matches_output"
+   "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ]
  },
  {
@@ -138,7 +138,7 @@
   "tests": [
    "resolver::tests::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content",
    "resolver::tests::a_cas_announcement_with_no_entry_for_the_did_announces_no_update",
-   "resolver::tests::op_vectors_resolve_matches_output"
+   "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ]
  },
  {

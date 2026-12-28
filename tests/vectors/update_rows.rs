@@ -1,3 +1,5 @@
+//! The update-crypto and end-state drivers.
+
 use super::*;
 
 /// UPDATE driver: for EVERY vector discovered under `test-suite/` that ships
@@ -684,12 +686,11 @@ fn update_crypto_set(vector: &Vector) {
 /// late-publishing detection.
 ///
 /// WHAT THIS ADDS OVER THE UPDATE-CRYPTO DRIVER — this is not duplicate
-/// work. `apply_update` ends with
-/// `if self.hash() != update.target_hash { return Err(...) }`
-/// (`document.rs:1226`), so every successful application already proves the
-/// patched document is equal-by-JCS-hash to that step's stated `targetHash`;
-/// the patch arithmetic is therefore covered already. The genuinely new
-/// content here is exactly ONE link: **the final step's target document
+/// work. `InitialDocument::apply_update` ends by refusing a patched document
+/// whose hash is not the update's `target_hash`, so every successful
+/// application already proves the patched document is equal-by-JCS-hash to
+/// that step's stated `targetHash`; the patch arithmetic is therefore covered
+/// already. The genuinely new content here is exactly ONE link: **the final step's target document
 /// equals `resolve/output.json.didDocument`** — that the chain of stated
 /// hashes actually terminates at the vector's expected resolved document,
 /// rather than at some other document that merely hashes to the last
@@ -718,9 +719,9 @@ fn update_crypto_set(vector: &Vector) {
 /// else fails, naming the set.
 ///
 /// The comparison is EXACT and needs no key normalization. `InitialDocument`
-/// derives only `Clone, Debug, PartialEq, Eq` (`document.rs:977`) — it is
-/// neither `Serialize` nor `Deserialize` — so the accessor is
-/// `impl AsRef<Value>` (`document.rs:1236`), whose backing `json_data` is
+/// derives only `Clone, Debug, PartialEq, Eq` — it is neither `Serialize` nor
+/// `Deserialize` — so the accessor is
+/// `impl AsRef<Value> for InitialDocument`, whose backing `json_data` is
 /// already a `serde_json::Value`. Both sides are therefore `Value`, whose
 /// `PartialEq` compares objects by key set and value rather than by textual
 /// key order. In particular `deactivated` is OMITTED (not `false`) when
