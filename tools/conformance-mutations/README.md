@@ -96,10 +96,12 @@ For each mutation of the catalog, `mutate.py`:
 
 A cited test is found by the rule `tests/conformance.rs` resolves a citation with:
 
-- the top segment is `src/<top>.rs`, else `src/<top>/mod.rs`, else a `mod <top>;` in `src/lib.rs`;
+- the top segment is the first `mod <top>;` in `src/lib.rs`. A file under `src/` that no declaration
+  leads to is not compiled, so it does not count;
 - each next segment is the first `mod m {` or `mod m;` at the exact item indent. An inline module is
-  descended into; `mod m;` is followed to its file: its `#[path]`, from the directory of the
-  declaring file, else `m.rs` or `m/mod.rs` in the directory of the declaring file's child modules;
+  descended into; `mod m;`, the top one included, is followed to its file: its `#[path]`, from the
+  directory of the declaring file, else `m.rs` or `m/mod.rs` in the directory of the declaring file's
+  child modules;
 - that directory is the file's own for `lib.rs`, a `mod.rs` or a file reached through `#[path]`, and
   `<dir>/<stem>` otherwise, plus the name of each inline module around the declaration;
 - only files under `src/` and `tests/vectors/` count. A missing file, and a `#[path]` inside an inline

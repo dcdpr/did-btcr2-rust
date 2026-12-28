@@ -137,8 +137,14 @@ try:
     PATH = '#[path = "%s"]\n'
     modules = os.path.join(tmp, "modules")
     for name, text in {
-        "src/lib.rs": "pub mod m;\nmod gone;\n\n#[cfg(test)]\n" + PATH % "../tests/vectors/top.rs"
+        "src/lib.rs": "pub mod m;\nmod gone;\nmod inline {\n    fn other() {}\n}\n\n#[cfg(test)]\n" + PATH % "../tests/vectors/top.rs"
                       + "pub(crate) mod top;\n" + PATH % "../tests/vectors/none.rs" + "mod gone_path;\n",
+        # Stale: lib.rs leads elsewhere, declares nothing, or holds an inline module.
+        "src/top.rs": "\n\n\n" + TEST + "\nfn stale() {}\n",
+        "src/gone_path.rs": TEST,
+        "src/undeclared.rs": TEST,
+        "src/undeclared_dir/mod.rs": TEST,
+        "src/inline.rs": TEST,
         "src/m.rs": "mod tests;\nmod dir;\nmod gone;\n" + PATH % "../tests/vectors/none.rs"
                     + "mod gone_path;\n" + PATH % "../tests/elsewhere.rs" + "mod elsewhere;\n"
                     + '#[cfg_attr(test, path = "b.rs")]\nmod b;\n'
@@ -177,7 +183,11 @@ try:
         ("m::elsewhere::name", None),
         ("gone::name", None),
         ("gone_path::name", None),
+        ("top::stale", None),
         ("undeclared::name", None),
+        ("undeclared_dir::name", None),
+        ("inline::name", None),
+        ("m::name", ("src/m.rs", (17, 19))),
         ("m::tests::name", None),
         ("m::tests::vectors::kid::other", None),
         ("m::a::c::name", None),

@@ -148,11 +148,10 @@ def module_file(m, path, declaring, children):
 
 
 def top_module(top):
-    """module_file of a top-level module: src/<top>.rs, else src/<top>/mod.rs, else the file
-    of a `mod <top>;` in src/lib.rs."""
-    found = module_file(top, None, "src/lib.rs", "src")
-    if found or not first_file(["src/lib.rs"]):
-        return found
+    """module_file of the `mod <top>;` in src/lib.rs. A file under src/ that no declaration
+    leads to is not compiled, so it does not count."""
+    if not first_file(["src/lib.rs"]):
+        return None
     lines = source_lines("src/lib.rs")
     kind, path = find_module(lines, 0, len(lines), 0, top) or (None, None)
     return module_file(top, path, "src/lib.rs", "src") if kind == "file" else None
@@ -162,14 +161,14 @@ def locate(citation):
     """(crate-relative normalized file, 1-based span) of `top::mod::…::fn`, by the guard's
     rule (resolve_path in tests/conformance.rs); None when it does not resolve.
 
-    The top segment is src/<top>.rs, else src/<top>/mod.rs, else a `mod <top>;` in
-    src/lib.rs. Each next segment is the first `mod m {` or `mod m;` at the item indent. An
-    inline module is descended into. `mod m;` is followed to its file: its #[path] from the
-    directory of the declaring file, else m.rs or m/mod.rs in the directory of the declaring
-    file's child modules. That is the file's own directory for a mod.rs, for lib.rs and for a
-    file reached through #[path], and <dir>/<stem> otherwise, plus the name of each inline
-    module around the declaration. A missing file, and a #[path] inside an inline module or
-    in a cfg_attr, do not resolve."""
+    The top segment is the first `mod <top>;` in src/lib.rs. Each next segment is the first
+    `mod m {` or `mod m;` at the item indent. An inline module is descended into. `mod m;`,
+    the top one included, is followed to its file: its #[path] from the directory of the
+    declaring file, else m.rs or m/mod.rs in the directory of the declaring file's child
+    modules. That is the file's own directory for a mod.rs, for lib.rs and for a file reached
+    through #[path], and <dir>/<stem> otherwise, plus the name of each inline module around
+    the declaration. A missing file, and a #[path] inside an inline module or in a cfg_attr,
+    do not resolve."""
     parts = citation.split("::")
     top, mods, name = parts[0], parts[1:-1], parts[-1]
     found = top_module(top)

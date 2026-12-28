@@ -3028,9 +3028,8 @@ const CRATE_DIR: &str = env!("CARGO_MANIFEST_DIR");
 enum CitationProblem {
     /// Fewer than two `::` segments, or a segment that is not an identifier.
     Malformed,
-    /// Neither `src/<top>.rs` nor `src/<top>/mod.rs` exists, and `src/lib.rs`
-    /// declares no `mod <top>;`.
-    NoSourceFile(String),
+    /// `src/lib.rs` declares no `mod <top>;`.
+    TopModuleNotFound(String),
     /// Neither `mod <m> {` nor `mod <m>;` at the expected indent.
     ModuleNotFound(String),
     /// `mod <module>;` with none of the files it could be in the tree. No
@@ -3057,11 +3056,9 @@ impl std::fmt::Display for CitationProblem {
                             in modules that are inline or in their own files";
         match self {
             Self::Malformed => write!(f, "not a test path; {FORM}"),
-            Self::NoSourceFile(top) => write!(
-                f,
-                "no src/{top}.rs or src/{top}/mod.rs in this crate, and no `mod {top};` in \
-                 src/lib.rs; {FORM}"
-            ),
+            Self::TopModuleNotFound(top) => {
+                write!(f, "no `mod {top};` in src/lib.rs; {FORM}")
+            }
             Self::ModuleNotFound(m) => write!(f, "no `mod {m}` on this path"),
             Self::ModuleFileNotFound { module, looked_for } => {
                 write!(f, "`mod {module};` has no file in the source read")?;
@@ -3157,16 +3154,16 @@ impl SourceTree {
             .map(|(p, text)| (p.as_str(), text.as_str()))
     }
 
-    /// The file of the top-level module `top`: `src/{top}.rs`, else
-    /// `src/{top}/mod.rs`, else the file of a `mod {top};` in `src/lib.rs`.
+    /// The file of the top-level module `top`: the one the `mod {top};` in
+    /// `src/lib.rs` leads to, as for rustc. A file under `src/` that no
+    /// declaration leads to is not compiled, so it does not count. Only in a
+    /// tree without a `src/lib.rs`, which the self-tests use, is the file
+    /// looked up by name.
     fn top_module(&self, top: &str) -> Result<ModuleFile<'_>, CitationProblem> {
-        let absent = || CitationProblem::NoSourceFile(top.to_string());
-        for path in [format!("src/{top}.rs"), format!("src/{top}/mod.rs")] {
-            if let Some((path, text)) = self.file(&path) {
-                return Ok(ModuleFile::new(path, text, false));
-            }
-        }
-        let (lib, text) = self.file("src/lib.rs").ok_or_else(absent)?;
+        let absent = || CitationProblem::TopModuleNotFound(top.to_string());
+        let Some((lib, text)) = self.file("src/lib.rs") else {
+            return self.module_file(top, None, "src/lib.rs", "src");
+        };
         let lines: Vec<&str> = text.lines().collect();
         match find_module(&lines, Scope::whole(&lines), top) {
             Ok(Module::OutOfLine { path }) => self.module_file(top, path.as_deref(), lib, "src"),
@@ -4323,8 +4320,8 @@ fn a_citation_follows_a_path_attribute() {
     );
 }
 
-/// A top-level module with no file of its name under `src/` is the one
-/// `src/lib.rs` declares. An existing `src/<top>.rs` is taken first.
+/// A top-level module is the file its declaration in `src/lib.rs` leads to,
+/// through a `#[path]` or by name.
 #[test]
 fn a_top_level_module_declared_with_a_path_in_lib_rs_resolves() {
     let files = [
@@ -4348,6 +4345,54 @@ fn a_top_level_module_declared_with_a_path_in_lib_rs_resolves() {
         at("tests/vectors/kid.rs", 1)
     );
     assert_eq!(resolved(&files, "m::name"), at("src/m.rs", 1));
+}
+
+/// A file under `src/` that the declaration in `src/lib.rs` does not lead to
+/// is not compiled, so a test in it does not count: beside a `#[path]` that
+/// leads elsewhere, with no declaration, and beside an inline module of its
+/// name.
+#[test]
+fn a_top_level_file_that_lib_rs_does_not_lead_to_is_not_read() {
+    const NAME: &str = "#[test]\nfn name() {}\n";
+    const WITH_PATH: &str = "#[path = \"../tests/vectors/loader.rs\"]\nmod top;\n";
+    for stale in ["src/top.rs", "src/top/mod.rs"] {
+        assert_eq!(
+            resolved(
+                &[
+                    ("src/lib.rs", WITH_PATH),
+                    (stale, NAME),
+                    ("tests/vectors/loader.rs", "fn other() {}\n"),
+                ],
+                "top::name"
+            ),
+            Err(CitationProblem::NoSuchFunction),
+            "{stale}"
+        );
+        assert_eq!(
+            resolved(
+                &[
+                    ("src/lib.rs", WITH_PATH),
+                    (stale, "fn other() {}\n"),
+                    ("tests/vectors/loader.rs", NAME),
+                ],
+                "top::name"
+            ),
+            at("tests/vectors/loader.rs", 1),
+            "{stale}"
+        );
+        assert_eq!(
+            resolved(&[("src/lib.rs", WITH_PATH), (stale, NAME)], "top::name"),
+            Err(no_file("top", &["tests/vectors/loader.rs"])),
+            "{stale}"
+        );
+        for lib in ["pub mod m;\n", "mod top {\n    fn other() {}\n}\n"] {
+            assert_eq!(
+                resolved(&[("src/lib.rs", lib), (stale, NAME)], "top::name"),
+                Err(CitationProblem::TopModuleNotFound("top".into())),
+                "{stale}, {lib}"
+            );
+        }
+    }
 }
 
 /// A `mod m;` whose file is not in the tree is a problem that names the module
@@ -4380,7 +4425,7 @@ fn a_citation_into_a_missing_module_file_fails() {
     );
     assert_eq!(
         resolved(&[("src/lib.rs", &plain)], "undeclared::name"),
-        Err(CitationProblem::NoSourceFile("undeclared".into()))
+        Err(CitationProblem::TopModuleNotFound("undeclared".into()))
     );
     let message = no_file("tests", &["src/m/tests.rs", "src/m/tests/mod.rs"]).to_string();
     assert!(
@@ -4469,15 +4514,15 @@ fn a_path_attribute_inside_an_inline_module_is_refused() {
     }
 }
 
-/// Against the real crate source: an unknown top-level module has no source
-/// file, a path without `::` is malformed, a name absent from a real module is
+/// Against the real crate source: an unknown top-level module is not
+/// declared, a path without `::` is malformed, a name absent from a real module is
 /// missing, and a real cited test resolves.
 #[test]
 fn check_citation_resolves_against_the_crate_source() {
     let src = &SourceTree::read(Path::new(CRATE_DIR));
     assert_eq!(
         check_citation(src, "nosuchmodule::tests::x"),
-        Err(CitationProblem::NoSourceFile("nosuchmodule".into()))
+        Err(CitationProblem::TopModuleNotFound("nosuchmodule".into()))
     );
     assert_eq!(
         check_citation(src, "nocolons"),
@@ -5348,7 +5393,7 @@ fn helper_problems_flag_an_allowlisted_helper_that_does_not_resolve() {
     );
     assert!(
         problems[1].contains("nomodule::tests::present")
-            && problems[1].contains("no src/nomodule.rs"),
+            && problems[1].contains("looked for src/nomodule.rs"),
         "{problems:?}"
     );
 }
