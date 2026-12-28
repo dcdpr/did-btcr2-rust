@@ -880,7 +880,7 @@
   "desc": "`SmtProof::verify` never compares the computed root with `id` (did-btcr2/src/algorithms.md:240): `root.as_slice() != self.id.as_slice()` becomes `false`",
   "tests": [
    "smt::tests::a_computed_root_that_is_not_the_id_fails_verification",
-   "test_vectors::every_smt_set_proof_verifies_or_fails_as_its_scenario_says"
+   "test_vectors::self_tests::smt_proofs::every_smt_set_proof_verifies_or_fails_as_its_scenario_says"
   ],
   "edits": [
    {

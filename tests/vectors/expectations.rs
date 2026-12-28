@@ -1,3 +1,6 @@
+//! What the drivers expect where a set is negative or departs from the
+//! specification: the divergence tables, the negative-set table and their checks.
+
 use super::*;
 use crate::identifier::Sha256Hash;
 use std::collections::{BTreeMap, BTreeSet};

@@ -1,3 +1,6 @@
+//! The chain fixtures: their consistency checks, `signals.json`, cohorts,
+//! announcements and confirmations.
+
 use super::*;
 use esploda::esplora::Status;
 use std::collections::BTreeSet;

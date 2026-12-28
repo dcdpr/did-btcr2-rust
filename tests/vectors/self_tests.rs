@@ -1,3 +1,5 @@
+//! The loader's own tests, by topic, and the helpers two or more topics share.
+
 mod cas;
 mod chain;
 mod discovery;

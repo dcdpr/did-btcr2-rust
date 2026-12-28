@@ -1,3 +1,6 @@
+//! The content-addressed store: its committed objects, what it serves and what
+//! it refuses to load.
+
 use super::*;
 use crate::cid::{Cid, CidParseError};
 use crate::identifier::Sha256Hash;

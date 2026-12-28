@@ -1,3 +1,6 @@
+//! The captured chain fixtures: their lists, the reader and its checks of
+//! `signals.json`, and the announcements and confirmations read from them.
+
 use super::*;
 use esploda::esplora::{Status, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
@@ -601,8 +604,8 @@ pub(crate) fn check_cohorts(vectors: &[Vector]) -> Result<(), String> {
 
 impl ChainFixture {
     /// The signal carrying the most-recently-applied update — the one
-    /// `confirmations` is computed from (`resolver.rs`, the
-    /// `current_block_height` set when an update applies).
+    /// `Resolver::terminal_state` computes `confirmations` from, through the
+    /// `current_block_height` that `Resolver::apply_signals` sets.
     ///
     /// The signal announcing the update with the highest `targetVersionId`, the
     /// lowest block among them where it was announced more than once. That is
@@ -1214,8 +1217,8 @@ pub(crate) fn confirmations_exact(resolved: u32, recorded: Option<u64>) -> Resul
 /// the set's `recordedTip`.
 ///
 /// At genesis the count is `0` whatever the set records: no update was
-/// applied, and the resolver starts its count at `0` (`terminal_state` in
-/// `resolver.rs`). Past genesis it is derived from `signals.json` alone:
+/// applied, and the resolver starts its count at `0`
+/// (`Resolver::terminal_state`). Past genesis it is derived from `signals.json` alone:
 /// `recordedTip - blockHeight + 1`, where `blockHeight` is that of the entry
 /// announcing the update that produced the version (update step
 /// `version_id - 1`), the earliest one when the update was announced again.

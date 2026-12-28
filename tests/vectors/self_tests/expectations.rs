@@ -1,3 +1,5 @@
+//! The negative-set table and the error-code and outcome divergences.
+
 use super::*;
 use crate::identifier::Sha256Hash;
 use std::collections::BTreeSet;

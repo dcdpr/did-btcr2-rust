@@ -5,7 +5,11 @@
 //! so adding a vector upstream needs no edit here to be seen. Every discovered
 //! (vector x assertion-kind) row must end up either driven by a test or
 //! skipped with a stated reason; this module owns the discovery and the
-//! bookkeeping, and the driver tests in `resolver.rs` reconcile against it.
+//! bookkeeping, and the drivers in `drivers.rs` reconcile against it.
+//!
+//! `src/lib.rs` includes this file through `#[path]` as `crate::test_vectors`.
+//! It holds the roots, the corpora, the JSON readers, the vector model and the
+//! discovery, and re-exports the items of the files beside it.
 #![cfg(test)]
 
 mod cas_store;
@@ -517,8 +521,8 @@ pub(crate) fn field_nonzero_version_id(
 /// (`"2"`): only a non-empty ASCII-decimal JSON string that fits `u64` is
 /// accepted. A JSON number, or any other type, is a corrupt fixture and panics
 /// naming `ctx`, so the file at fault names itself. The crate's own
-/// emit-a-string / reject-a-number contract is pinned separately by the
-/// `DocumentMetadata` round-trip test in `document.rs`.
+/// emit-a-string / reject-a-number contract is pinned separately by
+/// `document_metadata_version_id_round_trips_as_ascii_string`.
 pub(crate) fn metadata_version_id(value: &serde_json::Value, ctx: &str) -> u64 {
     match value {
         serde_json::Value::String(s) => {

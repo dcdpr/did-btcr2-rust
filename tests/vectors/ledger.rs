@@ -1,3 +1,6 @@
+//! The row ledger: assertion kinds, skip reasons, the driven floor, the
+//! reconciliation of driven rows, the summaries and the minted scenarios.
+
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

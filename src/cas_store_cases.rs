@@ -1,6 +1,6 @@
 //! Good and bad content stores, one table for both readers of a directory
 //! of files named by CID: the core harness's `read_cas_store_in`
-//! (`src/test_vectors.rs`) and the client's `DirectoryContentSource::open`
+//! (`tests/vectors/cas_store.rs`) and the client's `DirectoryContentSource::open`
 //! (`crates/did-btcr2-client/src/content.rs`, which includes this file by
 //! path). Each reader runs every case and must load or refuse it as the
 //! table says, with the same refusal kind and message. Standard library

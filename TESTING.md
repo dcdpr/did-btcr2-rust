@@ -228,7 +228,7 @@ driven, against the negative-set expectation table below.
 
 ### The two skip reasons
 
-Defined by `SkipReason` (`src/test_vectors.rs`) and computed in
+Defined by `SkipReason` (`tests/vectors/ledger.rs`) and computed in
 `Vector::row_skip_reasons`: `ExpectedError` derived from the vector's own
 files, `Override` stated by hand. They are **additive**: a skipped row carries
 every applicable reason, not the first match. Neither delivery nor beacon type
@@ -275,7 +275,7 @@ members' rows, whose SMT Proofs come from their sidecar.
 
 ### Error-code divergences
 
-`ERROR_CODE_DIVERGENCES` (`src/test_vectors.rs`) pins pairs of (vector code →
+`ERROR_CODE_DIVERGENCES` (`tests/vectors/expectations.rs`) pins pairs of (vector code →
 specification code) where a negative vector records a code other than the one
 the specification defines, each citing its upstream thread. A listed row stays
 **driven** and asserts that the resolver emits the specification's code; it is
@@ -308,7 +308,7 @@ The `late-code` synthetic corpus below proves the mechanism on its own.
 
 A vector may also record an error the current specification no longer raises
 at all, where the specification resolves the DID. `OUTCOME_DIVERGENCES`
-(`src/test_vectors.rs`) lists such scenarios by full `scenarioId`, each with
+(`tests/vectors/expectations.rs`) lists such scenarios by full `scenarioId`, each with
 the recorded code, the `versionId` the specification resolves at and the
 upstream thread. A Resolve row of the scenario that records the code stays
 **driven** and must resolve at that version, not deactivated, to the document
@@ -338,7 +338,7 @@ entry goes once the test suite re-records n24.
 
 ### Negative-set expectation table
 
-`NEGATIVE_SET_EXPECTATIONS` (`src/test_vectors.rs`) holds, for every negative
+`NEGATIVE_SET_EXPECTATIONS` (`tests/vectors/expectations.rs`) holds, for every negative
 scenario of the checked-out suite (n01–n05, n10–n31), what the `update-crypto`
 driver observes on its sets on every network: `Passes`, `FailsAt` with the
 substrings the failure must carry (the check that failed and the reason it
@@ -403,7 +403,7 @@ and editing the entry, never by editing the vector.
 
 ### The coverage ratchet
 
-`DRIVEN_FLOOR` (`src/test_vectors.rs`) records the minimum driven rows per kind:
+`DRIVEN_FLOOR` (`tests/vectors/ledger.rs`) records the minimum driven rows per kind:
 
 ```
 Derivation 236, GenesisKey 236, Resolve 236, UpdateCrypto 200, EndState 108, ResolveOption 53
@@ -572,7 +572,7 @@ and n01–n04.
 
 Two scenarios are minted in-repo and are deliberately **not** counted in the
 upstream ledger; `ledger_summary_never_mentions_a_minted_scenario`
-(`src/test_vectors.rs`) enforces the exclusion. `clean-rotating-beacons` was
+(`tests/vectors/self_tests/ledger_rows.rs`) enforces the exclusion. `clean-rotating-beacons` was
 re-minted on mutinynet (a public test network; the capture carries the endpoint
 and tip it was read at, and a network reset means re-minting),
 `late-publishing-fork` on the disposable Polar regtest chain; both fixtures are
@@ -591,7 +591,7 @@ checked out.
 07, 13–19, 21–24, 26, the 7 CAS ones past genesis 06, 08, 09a/b, 10a/b, 20,
 the 10 SMT-beacon ones 11a/b, 12a/b, 25a–c, n29–n31, and the 20 other negative
 ones n05, n10–n28), plus the 2 minted scenarios.
-`ALL_CHAIN_FIXTURES` (`src/test_vectors.rs`) lists them, and the vendor part is
+`ALL_CHAIN_FIXTURES` (`tests/vectors/chain_fixtures.rs`) lists them, and the vendor part is
 exactly `chain-capture`'s `DRIVABLE_VECTORS`.
 
 | Network | endpoint | captures | tip | addrs | signals |
@@ -713,7 +713,7 @@ network, 72 in all; `.gitattributes` marks the tree `-text` so no checkout
 rewrites a hashed byte, and the package ships it.
 
 Both readers check every file when they load a store: the core's test reader
-(`read_cas_store`, `src/test_vectors.rs`) and the client's
+(`read_cas_store`, `tests/vectors/cas_store.rs`) and the client's
 `DirectoryContentSource`, which chain-capture's capture gate resolves through.
 Each parses the file name as a CID and compares the SHA-256 of the bytes with
 the digest the name carries; a misnamed or corrupted object fails the load,
@@ -724,7 +724,7 @@ re-creates it; it is never a skipped row.
 
 Both readers also run one table of good and bad stores, `src/cas_store_cases.rs`
 (`the_shared_store_cases_load_or_refuse_as_the_table_says` in
-`src/test_vectors.rs` and in the client's `src/content.rs`): bytes that do not
+`tests/vectors/self_tests/cas.rs` and in the client's `src/content.rs`): bytes that do not
 hash to the name, names that are not canonical CIDs (not a CID, upper-cased,
 an upper-cased body, not UTF-8 on Linux), a file over the size bound and one
 at it, a subdirectory, a symbolic link (unix), a skipped dot entry, the first bad file
@@ -738,7 +738,7 @@ for the client.
 
 Three tests pin the store's contents:
 
-- `cas_fixture_tree_matches_the_list` (`src/test_vectors.rs`): the files on
+- `cas_fixture_tree_matches_the_list` (`tests/vectors/self_tests/cas.rs`): the files on
   disk equal `ALL_CAS_OBJECTS`, the one hand-written list of the 72 CIDs, so a
   deleted object fails by name rather than as content the resolver could not
   find.
@@ -763,7 +763,7 @@ result with the committed one. To re-create a store, follow Part 0 of
 
 ## 8. The replay harness
 
-Lives in `src/test_vectors.rs` and the test module of `src/resolver.rs`.
+Lives in `tests/vectors/chain_fixtures.rs` and the test module of `src/resolver.rs`.
 
 - **Fixtures are validated on every read.** `read_chain_fixture` calls
   `assert_signals_consistent` on each load, re-deriving every signal from the
@@ -813,14 +813,15 @@ Tests worth grepping for:
 | `an_smt_beacon_is_requested_like_a_singleton_beacon` (`src/resolver.rs`) | an SMT beacon address is requested like a Singleton one, not refused as `UNSUPPORTED_BEACON` |
 | `an_smt_proof_*`, `an_smt_signal_*` (`src/resolver.rs`) | Process SMT Beacon: proof lookup, verification and what a proof announces, alone and end to end |
 
-`src/resolver.rs` holds 261 `#[test]` functions; `src/test_vectors.rs` holds 184.
+`src/resolver/tests.rs` holds 243 `#[test]` functions; the files under
+`tests/vectors/` hold 251.
 
 ## 9. When `test-suite/` is absent
 
 The operation-vector drivers **skip** rather than fail, via
 `discovered_vectors_or_skip` (`tests/vectors/drivers.rs`). The minted-scenario tests still
 run, because their fixtures are in-repo. The check of the suite's SMT Proofs,
-`test_vectors::every_smt_set_proof_verifies_or_fails_as_its_scenario_says`
+`test_vectors::self_tests::smt_proofs::every_smt_set_proof_verifies_or_fails_as_its_scenario_says`
 (every proof of a positive SMT-beacon set verifies; the altered proofs of n29 and
 n30 fail as a root mismatch), skips as well; the specification example proofs
 (`fixtures/spec-examples/`) still check the verifier offline.

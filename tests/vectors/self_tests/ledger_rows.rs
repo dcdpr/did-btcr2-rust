@@ -1,3 +1,6 @@
+//! The row ledger: which rows a set has, which are driven or skipped, the
+//! reconciliation and the summaries.
+
 use super::*;
 use std::collections::BTreeSet;
 

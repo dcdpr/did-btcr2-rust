@@ -1,3 +1,6 @@
+//! Discovery of the vector sets: the submodule probes, the JSON readers, the
+//! classification of a set and the synthetic shape corpora.
+
 use super::*;
 use crate::identifier::Network;
 use std::collections::BTreeSet;

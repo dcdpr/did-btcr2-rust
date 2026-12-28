@@ -1,3 +1,5 @@
+//! The SMT Proofs the suite ships, verified against their own roots.
+
 use super::*;
 use crate::identifier::Sha256Hash;
 use crate::smt::{SmtProof, SmtVerifyError};

@@ -1,3 +1,6 @@
+//! The committed content-addressed objects: their list and the store that
+//! serves them by hash. The client's tests read the list from this source file.
+
 use super::*;
 use crate::cid::{Cid, CidParseError};
 use crate::identifier::Sha256Hash;

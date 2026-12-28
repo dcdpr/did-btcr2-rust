@@ -99,7 +99,7 @@ impl DirectoryContentSource {
     ///
     /// The core's test-vector harness reads the same `fixtures/cas/` tree with
     /// a twin of this reader (`read_cas_store_in` in the core's
-    /// `src/test_vectors.rs`), because the core cannot depend on this crate.
+    /// `tests/vectors/cas_store.rs`), because the core cannot depend on this crate.
     /// The two share these rules and messages; only a missing directory
     /// differs (an empty store there). A rule changed in one belongs in the
     /// other. Two tests keep them in step: both readers run the shared table
