@@ -1,3 +1,6 @@
+//! Sidecar data: parsing it from text, bytes and values, the tables keyed by hash,
+//! malformed entries kept as they are, and writing it back.
+
 use super::*;
 
 /// Smoke: the empty spec-form fixture deserializes into

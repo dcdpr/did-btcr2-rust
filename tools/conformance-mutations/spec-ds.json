@@ -90,7 +90,7 @@
    }
   ],
   "tests": [
-   "document::tests::deactivate_update_round_trip",
+   "document::tests::signed_updates::deactivate_update_round_trip",
    "resolver::tests::beacon_scan::a_deactivated_genesis_document_stops_before_applying_any_update",
    "resolver::tests::deactivation::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
    "resolver::tests::deactivation::a_matching_duplicate_of_the_deactivating_update_resolves_deactivated",
@@ -109,7 +109,7 @@
    }
   ],
   "tests": [
-   "document::tests::deactivate_update_round_trip",
+   "document::tests::signed_updates::deactivate_update_round_trip",
    "resolver::tests::beacon_scan::a_deactivated_genesis_document_stops_before_applying_any_update",
    "resolver::tests::deactivation::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
    "resolver::tests::deactivation::a_matching_duplicate_of_the_deactivating_update_resolves_deactivated",
@@ -146,7 +146,7 @@
    "update::tests::unsigned_update_hashes_are_base64url_no_pad",
    "identifier::sha256_hash_serde_tests::sha256_hash_round_trips_as_base64url_no_pad",
    "identifier::sha256_hash_serde_tests::sha256_hash_serializes_with_the_url_safe_alphabet",
-   "document::tests::golden_signed_update_bytes"
+   "document::tests::update_format::golden_signed_update_bytes"
   ]
  },
  {
@@ -164,7 +164,7 @@
    "update::tests::unsigned_update_hashes_are_base64url_no_pad",
    "identifier::sha256_hash_serde_tests::sha256_hash_round_trips_as_base64url_no_pad",
    "identifier::sha256_hash_serde_tests::sha256_hash_serializes_with_the_url_safe_alphabet",
-   "document::tests::golden_signed_update_bytes"
+   "document::tests::update_format::golden_signed_update_bytes"
   ]
  },
  {
@@ -187,7 +187,7 @@
    "update::tests::unsigned_update_hashes_are_base64url_no_pad",
    "identifier::sha256_hash_serde_tests::sha256_hash_round_trips_as_base64url_no_pad",
    "identifier::sha256_hash_serde_tests::sha256_hash_serializes_with_the_url_safe_alphabet",
-   "document::tests::golden_signed_update_bytes"
+   "document::tests::update_format::golden_signed_update_bytes"
   ]
  },
  {
@@ -202,9 +202,9 @@
    }
   ],
   "tests": [
-   "document::tests::missing_or_null_context_is_rejected",
-   "document::tests::missing_top_level_id_is_rejected",
-   "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve"
+   "document::tests::parsing::missing_or_null_context_is_rejected",
+   "document::tests::parsing::missing_top_level_id_is_rejected",
+   "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve"
   ]
  },
  {
@@ -219,9 +219,9 @@
    }
   ],
   "tests": [
-   "document::tests::missing_or_null_context_is_rejected",
-   "document::tests::missing_top_level_id_is_rejected",
-   "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve"
+   "document::tests::parsing::missing_or_null_context_is_rejected",
+   "document::tests::parsing::missing_top_level_id_is_rejected",
+   "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve"
   ]
  },
  {
@@ -236,9 +236,9 @@
    }
   ],
   "tests": [
-   "document::tests::missing_or_null_context_is_rejected",
-   "document::tests::missing_top_level_id_is_rejected",
-   "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve"
+   "document::tests::parsing::missing_or_null_context_is_rejected",
+   "document::tests::parsing::missing_top_level_id_is_rejected",
+   "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve"
   ]
  },
  {
@@ -253,13 +253,13 @@
    }
   ],
   "tests": [
-   "document::tests::missing_or_null_context_is_rejected",
-   "document::tests::missing_top_level_id_is_rejected",
-   "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
-   "document::tests::a_context_whose_first_entry_is_not_did_core_is_rejected",
-   "document::tests::a_context_without_the_btcr2_url_is_rejected",
-   "document::tests::a_context_entry_that_is_neither_a_string_nor_an_object_is_rejected",
-   "document::tests::an_update_removing_the_btcr2_context_is_invalid_did_update"
+   "document::tests::parsing::missing_or_null_context_is_rejected",
+   "document::tests::parsing::missing_top_level_id_is_rejected",
+   "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+   "document::tests::parsing::a_context_whose_first_entry_is_not_did_core_is_rejected",
+   "document::tests::parsing::a_context_without_the_btcr2_url_is_rejected",
+   "document::tests::parsing::a_context_entry_that_is_neither_a_string_nor_an_object_is_rejected",
+   "document::tests::parsing::an_update_removing_the_btcr2_context_is_invalid_did_update"
   ]
  },
  {
@@ -274,13 +274,13 @@
    }
   ],
   "tests": [
-   "document::tests::missing_or_null_context_is_rejected",
-   "document::tests::missing_top_level_id_is_rejected",
-   "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
-   "document::tests::a_context_whose_first_entry_is_not_did_core_is_rejected",
-   "document::tests::a_context_without_the_btcr2_url_is_rejected",
-   "document::tests::a_context_entry_that_is_neither_a_string_nor_an_object_is_rejected",
-   "document::tests::an_update_removing_the_btcr2_context_is_invalid_did_update"
+   "document::tests::parsing::missing_or_null_context_is_rejected",
+   "document::tests::parsing::missing_top_level_id_is_rejected",
+   "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+   "document::tests::parsing::a_context_whose_first_entry_is_not_did_core_is_rejected",
+   "document::tests::parsing::a_context_without_the_btcr2_url_is_rejected",
+   "document::tests::parsing::a_context_entry_that_is_neither_a_string_nor_an_object_is_rejected",
+   "document::tests::parsing::an_update_removing_the_btcr2_context_is_invalid_did_update"
   ]
  },
  {
@@ -295,13 +295,13 @@
    }
   ],
   "tests": [
-   "document::tests::missing_or_null_context_is_rejected",
-   "document::tests::missing_top_level_id_is_rejected",
-   "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
-   "document::tests::a_context_whose_first_entry_is_not_did_core_is_rejected",
-   "document::tests::a_context_without_the_btcr2_url_is_rejected",
-   "document::tests::a_context_entry_that_is_neither_a_string_nor_an_object_is_rejected",
-   "document::tests::an_update_removing_the_btcr2_context_is_invalid_did_update"
+   "document::tests::parsing::missing_or_null_context_is_rejected",
+   "document::tests::parsing::missing_top_level_id_is_rejected",
+   "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+   "document::tests::parsing::a_context_whose_first_entry_is_not_did_core_is_rejected",
+   "document::tests::parsing::a_context_without_the_btcr2_url_is_rejected",
+   "document::tests::parsing::a_context_entry_that_is_neither_a_string_nor_an_object_is_rejected",
+   "document::tests::parsing::an_update_removing_the_btcr2_context_is_invalid_did_update"
   ]
  },
  {
@@ -316,7 +316,7 @@
    }
   ],
   "tests": [
-   "document::tests::apply_update_resolves_relative_did_url"
+   "document::tests::verification_methods::apply_update_resolves_relative_did_url"
   ]
  },
  {
@@ -331,7 +331,7 @@
    }
   ],
   "tests": [
-   "document::tests::apply_update_resolves_relative_did_url"
+   "document::tests::verification_methods::apply_update_resolves_relative_did_url"
   ]
  },
  {
@@ -346,8 +346,8 @@
    }
   ],
   "tests": [
-   "document::tests::golden_cross_implementation_signed_update_bytes",
-   "document::tests::target_hash_is_the_jcs_hash_of_a_document_with_a_float_and_a_non_bmp_key",
+   "document::tests::update_format::golden_cross_implementation_signed_update_bytes",
+   "document::tests::update_format::target_hash_is_the_jcs_hash_of_a_document_with_a_float_and_a_non_bmp_key",
    "jcs::tests::rfc8785_vectors_canonicalize_byte_exactly"
   ]
  },
@@ -363,7 +363,7 @@
    }
   ],
   "tests": [
-   "document::tests::apply_update_rejects_unpinned_context",
+   "document::tests::update_proofs::apply_update_rejects_unpinned_context",
    "update::tests::unsigned_update_has_four_contexts"
   ]
  },
@@ -379,7 +379,7 @@
    }
   ],
   "tests": [
-   "document::tests::apply_update_rejects_unpinned_context",
+   "document::tests::update_proofs::apply_update_rejects_unpinned_context",
    "update::tests::unsigned_update_has_four_contexts"
   ]
  },
@@ -395,7 +395,7 @@
    }
   ],
   "tests": [
-   "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update"
+   "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update"
   ]
  },
  {
@@ -410,7 +410,7 @@
    }
   ],
   "tests": [
-   "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update"
+   "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update"
   ]
  },
  {
@@ -456,8 +456,8 @@
    }
   ],
   "tests": [
-   "document::tests::construct_signed_update_round_trips",
-   "document::tests::apply_update_failure_after_patch_leaves_document_unchanged"
+   "document::tests::signed_updates::construct_signed_update_round_trips",
+   "document::tests::update_proofs::apply_update_failure_after_patch_leaves_document_unchanged"
   ]
  },
  {
@@ -472,8 +472,8 @@
    }
   ],
   "tests": [
-   "document::tests::construct_signed_update_round_trips",
-   "document::tests::apply_update_failure_after_patch_leaves_document_unchanged"
+   "document::tests::signed_updates::construct_signed_update_round_trips",
+   "document::tests::update_proofs::apply_update_failure_after_patch_leaves_document_unchanged"
   ]
  },
  {
@@ -488,8 +488,8 @@
    }
   ],
   "tests": [
-   "document::tests::data_integrity_config_shape",
-   "document::tests::data_integrity_config_is_the_full_literal"
+   "document::tests::update_format::data_integrity_config_shape",
+   "document::tests::update_format::data_integrity_config_is_the_full_literal"
   ]
  },
  {
@@ -504,8 +504,8 @@
    }
   ],
   "tests": [
-   "document::tests::data_integrity_config_shape",
-   "document::tests::data_integrity_config_is_the_full_literal"
+   "document::tests::update_format::data_integrity_config_shape",
+   "document::tests::update_format::data_integrity_config_is_the_full_literal"
   ]
  },
  {
@@ -520,8 +520,8 @@
    }
   ],
   "tests": [
-   "document::tests::data_integrity_config_shape",
-   "document::tests::data_integrity_config_is_the_full_literal"
+   "document::tests::update_format::data_integrity_config_shape",
+   "document::tests::update_format::data_integrity_config_is_the_full_literal"
   ]
  },
  {
@@ -536,7 +536,7 @@
    }
   ],
   "tests": [
-   "document::tests::apply_update_rejects_proof_context_mismatch"
+   "document::tests::update_proofs::apply_update_rejects_proof_context_mismatch"
   ]
  },
  {
@@ -561,7 +561,7 @@
    }
   ],
   "tests": [
-   "document::tests::apply_update_rejects_proof_context_mismatch"
+   "document::tests::update_proofs::apply_update_rejects_proof_context_mismatch"
   ]
  },
  {
@@ -576,8 +576,8 @@
    }
   ],
   "tests": [
-   "document::tests::data_integrity_config_shape",
-   "document::tests::apply_update_rejects_non_write_capability_action"
+   "document::tests::update_format::data_integrity_config_shape",
+   "document::tests::update_proofs::apply_update_rejects_non_write_capability_action"
   ]
  },
  {
@@ -592,8 +592,8 @@
    }
   ],
   "tests": [
-   "document::tests::data_integrity_config_shape",
-   "document::tests::apply_update_rejects_non_write_capability_action"
+   "document::tests::update_format::data_integrity_config_shape",
+   "document::tests::update_proofs::apply_update_rejects_non_write_capability_action"
   ]
  },
  {
@@ -613,10 +613,10 @@
    }
   ],
   "tests": [
-   "document::tests::construct_signed_update_round_trips",
-   "document::tests::apply_update_rejects_non_capability_invocation_proof_purpose",
-   "document::tests::apply_update_rejects_foreign_root_capability",
-   "document::tests::apply_update_bad_proof_surfaces_invalid_did_update"
+   "document::tests::signed_updates::construct_signed_update_round_trips",
+   "document::tests::update_proofs::apply_update_rejects_non_capability_invocation_proof_purpose",
+   "document::tests::update_proofs::apply_update_rejects_foreign_root_capability",
+   "document::tests::update_proofs::apply_update_bad_proof_surfaces_invalid_did_update"
   ]
  },
  {
@@ -631,10 +631,10 @@
    }
   ],
   "tests": [
-   "document::tests::construct_signed_update_round_trips",
-   "document::tests::apply_update_rejects_non_capability_invocation_proof_purpose",
-   "document::tests::apply_update_rejects_foreign_root_capability",
-   "document::tests::apply_update_bad_proof_surfaces_invalid_did_update"
+   "document::tests::signed_updates::construct_signed_update_round_trips",
+   "document::tests::update_proofs::apply_update_rejects_non_capability_invocation_proof_purpose",
+   "document::tests::update_proofs::apply_update_rejects_foreign_root_capability",
+   "document::tests::update_proofs::apply_update_bad_proof_surfaces_invalid_did_update"
   ]
  },
  {
@@ -649,10 +649,10 @@
    }
   ],
   "tests": [
-   "document::tests::construct_signed_update_round_trips",
-   "document::tests::apply_update_rejects_non_capability_invocation_proof_purpose",
-   "document::tests::apply_update_rejects_foreign_root_capability",
-   "document::tests::apply_update_bad_proof_surfaces_invalid_did_update"
+   "document::tests::signed_updates::construct_signed_update_round_trips",
+   "document::tests::update_proofs::apply_update_rejects_non_capability_invocation_proof_purpose",
+   "document::tests::update_proofs::apply_update_rejects_foreign_root_capability",
+   "document::tests::update_proofs::apply_update_bad_proof_surfaces_invalid_did_update"
   ]
  },
  {
@@ -667,10 +667,10 @@
    }
   ],
   "tests": [
-   "document::tests::construct_signed_update_round_trips",
-   "document::tests::apply_update_rejects_non_capability_invocation_proof_purpose",
-   "document::tests::apply_update_rejects_foreign_root_capability",
-   "document::tests::apply_update_bad_proof_surfaces_invalid_did_update"
+   "document::tests::signed_updates::construct_signed_update_round_trips",
+   "document::tests::update_proofs::apply_update_rejects_non_capability_invocation_proof_purpose",
+   "document::tests::update_proofs::apply_update_rejects_foreign_root_capability",
+   "document::tests::update_proofs::apply_update_bad_proof_surfaces_invalid_did_update"
   ]
  },
  {
@@ -685,7 +685,7 @@
    }
   ],
   "tests": [
-   "document::tests::proof_value_is_base58btc_64_bytes",
+   "document::tests::update_format::proof_value_is_base58btc_64_bytes",
    "cryptosuite::tests::verify_proof_round_trips_locally_signed",
    "cryptosuite::tests::test_bip340_sign_verify_round_trip"
   ]
@@ -702,7 +702,7 @@
    }
   ],
   "tests": [
-   "document::tests::proof_value_is_base58btc_64_bytes",
+   "document::tests::update_format::proof_value_is_base58btc_64_bytes",
    "cryptosuite::tests::verify_proof_round_trips_locally_signed",
    "cryptosuite::tests::test_bip340_sign_verify_round_trip"
   ]
@@ -735,7 +735,7 @@
   ],
   "tests": [
    "zcap::tests::derive_root_capability_of_a_known_did_is_the_known_urn",
-   "document::tests::golden_signed_update_bytes"
+   "document::tests::update_format::golden_signed_update_bytes"
   ]
  }
 ]

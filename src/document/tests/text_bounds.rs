@@ -1,3 +1,5 @@
+//! Errors that quote text of their input quote a bounded part of it.
+
 use super::*;
 
 /// Every error that quotes text of a DID document, an update, an

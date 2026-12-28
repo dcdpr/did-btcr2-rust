@@ -662,10 +662,11 @@ build fails rather than a test failing.
 
 `golden-signed-update.json` is the exception that proves the rule. It is
 `include_str!`'d at three assertion sites, but `bless_or_assert` also opens it
-at runtime through `CARGO_MANIFEST_DIR` (`bless_or_assert` in `src/document.rs`),
-because a blessed file has to be read back the same way it was written for
-`BLESS=1` to round-trip. That constraint is spelled out in the `bless_or_assert`
-doc comment in `tests/conformance.rs`.
+at runtime through `CARGO_MANIFEST_DIR` (`bless_or_assert` in
+`src/document/tests/update_format.rs`), because a blessed file has to be read
+back the same way it was written for `BLESS=1` to round-trip.
+That constraint is spelled out in the `bless_or_assert` doc comment in
+`tests/conformance.rs`.
 
 | Fixture | Shape | What it pins |
 |---|---|---|
@@ -696,7 +697,7 @@ Two files sit at `fixtures/` directly.
 | Fixture | Read by | How |
 |---|---|---|
 | `singleton-beacon-signal-txs.json` | `src/resolver/tests/signals.rs`, as `UNCONFIRMED_FIXTURE` | `include_str!` |
-| `initialDidDoc-missing-verificationMethod-id.json` | `src/document.rs`, in `test_document_validation_missing_elements` | runtime `InitialDocument::from_file`, so a missing file fails the test rather than the build |
+| `initialDidDoc-missing-verificationMethod-id.json` | `src/document/tests/parsing.rs`, in `test_document_validation_missing_elements` | runtime `InitialDocument::from_file`, so a missing file fails the test rather than the build |
 
 The first is a compile-time input like the spec-form set. The second is the
 only fixture in the crate opened at runtime by path; it pins that a verification

@@ -1,3 +1,6 @@
+//! Bounds on what a patch may build: the size and depth of the document, the number
+//! of operations and of beacons; and the operation named when a patch fails.
+
 use super::*;
 
 /// Nest `/x` one level deeper with every three operations, up to 300.

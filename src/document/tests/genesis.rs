@@ -1,3 +1,6 @@
+//! Initial documents: generated from a key, or built from the genesis document an
+//! x1 DID commits to, with the checks of its hash, shape and size.
+
 use super::*;
 
 // Drives the EXTERNAL x1 q26jeds9 vector. The vector's

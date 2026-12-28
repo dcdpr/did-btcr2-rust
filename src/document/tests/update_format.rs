@@ -1,3 +1,6 @@
+//! The form of a constructed update: the Data Integrity Config, the proof value, the
+//! target hash, and golden files compared byte for byte.
+
 use super::*;
 use crate::zcap::dereference_root_capability;
 
@@ -173,7 +176,7 @@ fn wrong_target_version_id_fails_round_trip() {
 /// Deterministic golden vector: the produced signed-update JSON matches a
 /// committed fixture byte-for-byte on every run. The fixed inputs are
 /// `SOURCE_SECRET_KEY_BYTES`, the source document deterministically
-/// generated from that key's DID, the `benign_patch` above, and
+/// generated from that key's DID, `benign_patch`, and
 /// targetVersionId 2. Signing is deterministic (sign_schnorr_no_aux_rand),
 /// so the bytes are stable.
 ///

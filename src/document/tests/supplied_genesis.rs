@@ -1,3 +1,6 @@
+//! A genesis document the sidecar lacks: requested in the first content round, and
+//! judged when it is supplied or not available.
+
 use super::*;
 
 /// Genesis bytes a caller supplied, once parsed, go through the checks

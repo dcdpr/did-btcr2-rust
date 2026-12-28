@@ -752,7 +752,7 @@
   "tests": [
    "resolver::tests::smt_proofs::an_smt_root_whose_proofs_were_ignored_counts_them",
    "resolver::tests::smt_walk::an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof",
-   "document::tests::a_proof_whose_id_has_non_zero_pad_bits_is_ignored_and_kept",
+   "document::tests::sidecar::a_proof_whose_id_has_non_zero_pad_bits_is_ignored_and_kept",
    "smt::tests::a_pad_bit_id_is_reported_whatever_the_other_members_hold",
    "resolver::tests::smt_proofs::an_smt_proof_whose_id_does_not_decode_is_ignored"
   ],
@@ -769,7 +769,7 @@
   "label": "smt-w",
   "desc": "`SmtProofEntry::from` keeps an SMT Proof whose `id` does not decode as a malformed proof under an empty `id` instead of ignoring it (did-btcr2/src/operations/resolve.md:82), so it is neither ignored nor counted (reachability)",
   "tests": [
-   "document::tests::a_proof_whose_id_has_non_zero_pad_bits_is_ignored_and_kept",
+   "document::tests::sidecar::a_proof_whose_id_has_non_zero_pad_bits_is_ignored_and_kept",
    "resolver::tests::smt_walk::an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof",
    "resolver::tests::smt_proofs::an_smt_proof_whose_id_does_not_decode_is_ignored"
   ],

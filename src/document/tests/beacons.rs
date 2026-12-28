@@ -1,3 +1,6 @@
+//! The beacons a document declares: the three a key-based DID starts with, and the
+//! form in which a service id is compared.
+
 use super::*;
 
 /// A deterministically-generated key-based document exposes its three

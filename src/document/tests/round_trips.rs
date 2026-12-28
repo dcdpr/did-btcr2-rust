@@ -1,3 +1,6 @@
+//! Updates announced in beacon transactions and resolved again, from create through
+//! update to deactivation.
+
 use super::*;
 
 /// Criterion 2: a produced beacon transaction round-trips through the

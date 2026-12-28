@@ -2553,10 +2553,10 @@ const CURATED: &[ConformanceRow] = &[
 /// golden when `BLESS=1`.
 ///
 /// INTENTIONALLY DUPLICATED from the `bless_or_assert` in
-/// `src/document.rs`: Rust test helpers cannot be shared across
-/// the unit-test / integration-test crate boundary. Both
-/// copies use runtime `std::fs` on read AND write so the path the writer wrote
-/// is the path the asserter reads (never `include_str!` for a blessed file).
+/// `src/document/tests/update_format.rs`: Rust test helpers cannot be shared
+/// across the unit-test / integration-test crate boundary. Both copies use
+/// runtime `std::fs` on read AND write so the path the writer wrote is the path
+/// the asserter reads (never `include_str!` for a blessed file).
 fn bless_or_assert(produced: &str, golden_path: &str) {
     if std::env::var("BLESS").as_deref() == Ok("1") {
         std::fs::write(golden_path, produced)

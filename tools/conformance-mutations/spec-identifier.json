@@ -509,7 +509,7 @@
    }
   ],
   "tests": [
-   "document::tests::deterministically_generate",
+   "document::tests::genesis::deterministically_generate",
    "identifier::tests::test_encode_decode_key_based",
    "identifier::pinned_key_based_spec_example_tests::key_based_spec_example_encodes_from_the_generator_point",
    "resolver::tests::vectors::derivation::op_vectors_create_derives_expected_did"
@@ -527,7 +527,7 @@
    }
   ],
   "tests": [
-   "document::tests::deterministically_generate",
+   "document::tests::genesis::deterministically_generate",
    "identifier::tests::test_encode_decode_key_based",
    "identifier::pinned_key_based_spec_example_tests::key_based_spec_example_encodes_from_the_generator_point",
    "resolver::tests::vectors::derivation::op_vectors_create_derives_expected_did"
@@ -571,7 +571,7 @@
   "label": "a",
   "desc": "`src/document.rs` `InitialDocument::from_external_intermediate`: the genesis bytes are the first 32 bytes of the genesis document's canonical form, used without hashing",
   "tests": [
-   "document::tests::test_from_external_intermediate"
+   "document::tests::parsing::test_from_external_intermediate"
   ],
   "edits": [
    {
@@ -586,7 +586,7 @@
   "label": "b",
   "desc": "`src/document.rs` `InitialDocument::from_external_intermediate`: the genesis bytes hash an empty JSON object, not the genesis document supplied",
   "tests": [
-   "document::tests::test_from_external_intermediate"
+   "document::tests::parsing::test_from_external_intermediate"
   ],
   "edits": [
    {

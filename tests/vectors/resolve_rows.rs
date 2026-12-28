@@ -50,7 +50,7 @@ use super::*;
 /// path, and on a driven row the resolved value is COMPARED against the
 /// vector's recorded string. The crate's own emit-a-string /
 /// reject-a-number contract is pinned by the fixture-independent
-/// `document::tests::document_metadata_version_id_round_trips_as_ascii_string`.
+/// `document::tests::metadata::document_metadata_version_id_round_trips_as_ascii_string`.
 ///
 /// A main pair that records an error asserts its CODE, mapped through
 /// `ERROR_CODE_DIVERGENCES`, or, for a scenario in `OUTCOME_DIVERGENCES`,
@@ -205,7 +205,7 @@ pub(super) fn replay_fixture(vector: &Vector) -> Option<ChainFixture> {
 /// `SidecarData::from_json_value` always builds `update_lookup_table` and
 /// sets `genesis_document` from the wire `genesisDocument` field;
 /// `external_genesis` bridges that into the initial document itself
-/// (`document::tests::resolve_external_bridges_genesis_document_from_serde_path`
+/// (`document::tests::genesis::resolve_external_bridges_genesis_document_from_serde_path`
 /// proves it, and `SidecarData::initial_document` is documented as the
 /// legacy in-memory shortcut). The capture tool assembles options exactly
 /// this way, and capture and replay MUST match — otherwise the

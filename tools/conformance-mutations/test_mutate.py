@@ -46,7 +46,7 @@ mu.COPY = TREE
 # Every citation resolves to a span, as the conformance guard's find_test_in_source does.
 cites = [
     "document::tests::invalid_did_update_detail",
-    "document::tests::update_rejects_id_change",
+    "document::tests::signed_updates::update_rejects_id_change",
     "resolver::tests::minted::minted_fork_raises_late_publishing",
     "identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did",
     "identifier::sha256_hash_serde_tests::sha256_hash_round_trips_as_base64url_no_pad",
@@ -82,14 +82,14 @@ mid = (span2[0] + span2[1]) // 2
 
 # Two scripted failures: one panics inside another fn (collateral), one inside its own body.
 out = f"""running 2 tests
-test document::tests::update_rejects_id_change ... FAILED
+test document::tests::signed_updates::update_rejects_id_change ... FAILED
 test resolver::tests::minted::minted_fork_raises_late_publishing ... FAILED
 
 failures:
 
----- document::tests::update_rejects_id_change stdout ----
+---- document::tests::signed_updates::update_rejects_id_change stdout ----
 
-thread 'document::tests::update_rejects_id_change' panicked at {rel}:{span[0]+2}:14:
+thread 'document::tests::signed_updates::update_rejects_id_change' panicked at {rel}:{span[0]+2}:14:
 the source documents build
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 
@@ -99,13 +99,13 @@ thread 'resolver::tests::minted::minted_fork_raises_late_publishing' panicked at
 assertion `left == right` failed
 
 failures:
-    document::tests::update_rejects_id_change
+    document::tests::signed_updates::update_rejects_id_change
     resolver::tests::minted::minted_fork_raises_late_publishing
 
 test result: FAILED. 0 passed; 2 failed
 """
 failed = mu.failed(out)
-check(failed == ["document::tests::update_rejects_id_change",
+check(failed == ["document::tests::signed_updates::update_rejects_id_change",
                  "resolver::tests::minted::minted_fork_raises_late_publishing"],
       f"failed() parsed {failed}")
 collateral = mu.classify(failed[0], mu.first_panic(out, failed[0]))
@@ -116,9 +116,9 @@ own = mu.classify(failed[1], mu.first_panic(out, failed[1]))
 check(own.get("kind") == "own" and own.get("at") == f"{rel2}:{mid}",
       f"a panic inside the test's own body classified {own}")
 hrel, hspan = mu.locate("document::tests::invalid_did_update_detail")
-helper = mu.classify("document::tests::update_rejects_id_change", (hrel, hspan[0] + 1, "x"))
+helper = mu.classify("document::tests::signed_updates::update_rejects_id_change", (hrel, hspan[0] + 1, "x"))
 check(helper.get("kind") == "helper", f"a panic inside a HELPERS fn classified {helper}")
-unlocated = mu.classify("document::tests::update_rejects_id_change", None)
+unlocated = mu.classify("document::tests::signed_updates::update_rejects_id_change", None)
 check(unlocated == {"kind": "unlocated"}, f"no panic line classified {unlocated}")
 
 # HELPERS must equal TOKEN_HELPERS, or a helper-located red would be called collateral.

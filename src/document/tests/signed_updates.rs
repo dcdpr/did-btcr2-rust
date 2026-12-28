@@ -1,3 +1,6 @@
+//! Constructing a signed update and applying it: the checks both sides make, updates
+//! of the `id` or the signing method, and deactivation.
+
 use super::*;
 
 /// A key-based DID on a custom network is a valid DID, but this

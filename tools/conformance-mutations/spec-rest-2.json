@@ -11,7 +11,7 @@
    }
   ],
   "tests": [
-   "document::tests::deterministically_generate"
+   "document::tests::genesis::deterministically_generate"
   ]
  },
  {

@@ -1,3 +1,6 @@
+//! Document metadata and the resolution result: their constructors and their JSON
+//! form.
+
 use super::*;
 
 /// DocumentMetadata.version_id round-trips

@@ -1,3 +1,6 @@
+//! The proof of an update when it is applied: its value, context, purpose, action and
+//! capability, and its times against those of the block.
+
 use super::*;
 
 /// `proofValue` on a beacon-signalled update is

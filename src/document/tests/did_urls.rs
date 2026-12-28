@@ -1,3 +1,6 @@
+//! Text of a document: the genesis placeholder replaced by the DID, repeated member
+//! names refused, and relative DID URLs resolved against the document's id.
+
 use super::*;
 
 /// Every occurrence of `did:btcr2:_` in the serialized document is

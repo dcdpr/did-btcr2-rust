@@ -515,7 +515,7 @@ fn genesis_resolve_with_a_tip_reports_zero_confirmations() {
 
 /// `DocumentMetadata.version_id` round-trips as an ASCII string.
 /// The exhaustive serde round-trip (json + jcs + numeric-rejection) is pinned
-/// by `document::tests::document_metadata_version_id_round_trips_as_ascii_string`
+/// by `document::tests::metadata::document_metadata_version_id_round_trips_as_ascii_string`
 /// This resolver-level test asserts the version_id that the
 /// FSM actually produces serializes to the string form.
 ///

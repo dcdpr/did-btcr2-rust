@@ -1,3 +1,8 @@
+//! Parsing a document: its context, controller, services and `id`, and the
+//! properties it "can optionally include"
+//! (did-btcr2/src/data-structures.md:64-71), such as `capabilityInvocation` and
+//! `service`.
+
 use super::*;
 
 #[test]

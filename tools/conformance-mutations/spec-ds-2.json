@@ -193,8 +193,8 @@
    }
   ],
   "tests": [
-   "document::tests::golden_cross_implementation_signed_update_bytes",
-   "document::tests::target_hash_is_the_jcs_hash_of_a_document_with_a_float_and_a_non_bmp_key",
+   "document::tests::update_format::golden_cross_implementation_signed_update_bytes",
+   "document::tests::update_format::target_hash_is_the_jcs_hash_of_a_document_with_a_float_and_a_non_bmp_key",
    "jcs::tests::rfc8785_vectors_canonicalize_byte_exactly"
   ]
  },
@@ -524,7 +524,7 @@
    }
   ],
   "tests": [
-   "document::tests::sidecar_data_is_an_object_not_an_array"
+   "document::tests::sidecar::sidecar_data_is_an_object_not_an_array"
   ]
  },
  {
@@ -539,7 +539,7 @@
    }
   ],
   "tests": [
-   "document::tests::a_sidecar_array_member_must_be_an_array"
+   "document::tests::sidecar::a_sidecar_array_member_must_be_an_array"
   ]
  },
  {
@@ -554,7 +554,7 @@
    }
   ],
   "tests": [
-   "document::tests::a_sidecar_array_member_must_be_an_array"
+   "document::tests::sidecar::a_sidecar_array_member_must_be_an_array"
   ]
  },
  {
@@ -569,7 +569,7 @@
    }
   ],
   "tests": [
-   "document::tests::a_sidecar_array_member_must_be_an_array"
+   "document::tests::sidecar::a_sidecar_array_member_must_be_an_array"
   ]
  },
  {
@@ -584,7 +584,7 @@
    }
   ],
   "tests": [
-   "document::tests::a_null_sidecar_member_is_invalid_options"
+   "document::tests::sidecar::a_null_sidecar_member_is_invalid_options"
   ]
  }
 ]

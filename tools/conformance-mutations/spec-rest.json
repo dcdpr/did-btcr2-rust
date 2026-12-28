@@ -101,7 +101,7 @@
   "tests": [
    "resolver::tests::options::sidecar_lookup_table_keyed_by_jcs_hash",
    "resolver::tests::signals::pending_announcement_resolves_to_the_confirmed_version",
-   "document::tests::resolve_external_rejects_a_genesis_document_the_did_did_not_commit_to"
+   "document::tests::genesis::resolve_external_rejects_a_genesis_document_the_did_did_not_commit_to"
   ]
  },
  {
@@ -118,7 +118,7 @@
   "tests": [
    "resolver::tests::options::sidecar_lookup_table_keyed_by_jcs_hash",
    "resolver::tests::signals::pending_announcement_resolves_to_the_confirmed_version",
-   "document::tests::resolve_external_rejects_a_genesis_document_the_did_did_not_commit_to"
+   "document::tests::genesis::resolve_external_rejects_a_genesis_document_the_did_did_not_commit_to"
   ]
  },
  {
@@ -135,7 +135,7 @@
   "tests": [
    "resolver::tests::options::sidecar_lookup_table_keyed_by_jcs_hash",
    "resolver::tests::signals::pending_announcement_resolves_to_the_confirmed_version",
-   "document::tests::resolve_external_rejects_a_genesis_document_the_did_did_not_commit_to"
+   "document::tests::genesis::resolve_external_rejects_a_genesis_document_the_did_did_not_commit_to"
   ]
  },
  {
@@ -188,13 +188,13 @@
    }
   ],
   "tests": [
-   "document::tests::test_from_external_intermediate",
-   "document::tests::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one",
-   "document::tests::a_genesis_number_is_resolved_in_its_rfc_8785_spelling",
-   "document::tests::a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content",
-   "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
-   "document::tests::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
-   "document::tests::an_escaped_placeholder_key_that_collides_with_the_did_is_refused"
+   "document::tests::parsing::test_from_external_intermediate",
+   "document::tests::genesis::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one",
+   "document::tests::supplied_genesis::a_genesis_number_is_resolved_in_its_rfc_8785_spelling",
+   "document::tests::supplied_genesis::a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content",
+   "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+   "document::tests::genesis::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
+   "document::tests::genesis::an_escaped_placeholder_key_that_collides_with_the_did_is_refused"
   ]
  },
  {
@@ -209,12 +209,12 @@
    }
   ],
   "tests": [
-   "document::tests::test_from_external_intermediate",
-   "document::tests::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one",
-   "document::tests::a_genesis_number_is_resolved_in_its_rfc_8785_spelling",
-   "document::tests::a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content",
-   "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
-   "document::tests::an_escaped_placeholder_key_that_collides_with_the_did_is_refused"
+   "document::tests::parsing::test_from_external_intermediate",
+   "document::tests::genesis::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one",
+   "document::tests::supplied_genesis::a_genesis_number_is_resolved_in_its_rfc_8785_spelling",
+   "document::tests::supplied_genesis::a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content",
+   "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+   "document::tests::genesis::an_escaped_placeholder_key_that_collides_with_the_did_is_refused"
   ]
  },
  {
@@ -229,13 +229,13 @@
    }
   ],
   "tests": [
-   "document::tests::test_from_external_intermediate",
-   "document::tests::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one",
-   "document::tests::a_genesis_number_is_resolved_in_its_rfc_8785_spelling",
-   "document::tests::a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content",
-   "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
-   "document::tests::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
-   "document::tests::an_escaped_placeholder_key_that_collides_with_the_did_is_refused"
+   "document::tests::parsing::test_from_external_intermediate",
+   "document::tests::genesis::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one",
+   "document::tests::supplied_genesis::a_genesis_number_is_resolved_in_its_rfc_8785_spelling",
+   "document::tests::supplied_genesis::a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content",
+   "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+   "document::tests::genesis::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
+   "document::tests::genesis::an_escaped_placeholder_key_that_collides_with_the_did_is_refused"
   ]
  },
  {
@@ -250,13 +250,13 @@
    }
   ],
   "tests": [
-   "document::tests::test_from_external_intermediate",
-   "document::tests::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one",
-   "document::tests::a_genesis_number_is_resolved_in_its_rfc_8785_spelling",
-   "document::tests::a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content",
-   "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
-   "document::tests::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
-   "document::tests::an_escaped_placeholder_key_that_collides_with_the_did_is_refused"
+   "document::tests::parsing::test_from_external_intermediate",
+   "document::tests::genesis::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one",
+   "document::tests::supplied_genesis::a_genesis_number_is_resolved_in_its_rfc_8785_spelling",
+   "document::tests::supplied_genesis::a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content",
+   "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+   "document::tests::genesis::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
+   "document::tests::genesis::an_escaped_placeholder_key_that_collides_with_the_did_is_refused"
   ]
  },
  {
@@ -271,13 +271,13 @@
    }
   ],
   "tests": [
-   "document::tests::test_from_external_intermediate",
-   "document::tests::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one",
-   "document::tests::a_genesis_number_is_resolved_in_its_rfc_8785_spelling",
-   "document::tests::a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content",
-   "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
-   "document::tests::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
-   "document::tests::an_escaped_placeholder_key_that_collides_with_the_did_is_refused"
+   "document::tests::parsing::test_from_external_intermediate",
+   "document::tests::genesis::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one",
+   "document::tests::supplied_genesis::a_genesis_number_is_resolved_in_its_rfc_8785_spelling",
+   "document::tests::supplied_genesis::a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content",
+   "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+   "document::tests::genesis::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
+   "document::tests::genesis::an_escaped_placeholder_key_that_collides_with_the_did_is_refused"
   ]
  },
  {
@@ -292,8 +292,8 @@
    }
   ],
   "tests": [
-   "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
-   "document::tests::sidecar_initial_validation_refuses_an_initial_document_whose_id_is_another_did"
+   "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+   "document::tests::genesis::sidecar_initial_validation_refuses_an_initial_document_whose_id_is_another_did"
   ]
  },
  {
@@ -308,8 +308,8 @@
    }
   ],
   "tests": [
-   "document::tests::beacons_accessor",
-   "document::tests::the_spec_example_key_based_did_renders_the_spec_initial_document"
+   "document::tests::beacons::beacons_accessor",
+   "document::tests::beacons::the_spec_example_key_based_did_renders_the_spec_initial_document"
   ]
  },
  {
@@ -324,8 +324,8 @@
    }
   ],
   "tests": [
-   "document::tests::beacons_accessor",
-   "document::tests::the_spec_example_key_based_did_renders_the_spec_initial_document"
+   "document::tests::beacons::beacons_accessor",
+   "document::tests::beacons::the_spec_example_key_based_did_renders_the_spec_initial_document"
   ]
  },
  {
@@ -340,8 +340,8 @@
    }
   ],
   "tests": [
-   "document::tests::beacons_accessor",
-   "document::tests::the_spec_example_key_based_did_renders_the_spec_initial_document"
+   "document::tests::beacons::beacons_accessor",
+   "document::tests::beacons::the_spec_example_key_based_did_renders_the_spec_initial_document"
   ]
  },
  {
@@ -356,7 +356,7 @@
    }
   ],
   "tests": [
-   "document::tests::deterministically_generate"
+   "document::tests::genesis::deterministically_generate"
   ]
  },
  {
@@ -463,9 +463,9 @@
    }
   ],
   "tests": [
-   "document::tests::apply_update_accepts_embedded_capability_invocation",
-   "document::tests::apply_update_rejects_vm_not_in_capability_invocation",
-   "document::tests::apply_update_rejects_embedded_object_with_foreign_id"
+   "document::tests::verification_methods::apply_update_accepts_embedded_capability_invocation",
+   "document::tests::signed_updates::apply_update_rejects_vm_not_in_capability_invocation",
+   "document::tests::verification_methods::apply_update_rejects_embedded_object_with_foreign_id"
   ]
  },
  {
@@ -480,9 +480,9 @@
    }
   ],
   "tests": [
-   "document::tests::apply_update_accepts_embedded_capability_invocation",
-   "document::tests::apply_update_rejects_vm_not_in_capability_invocation",
-   "document::tests::apply_update_rejects_embedded_object_with_foreign_id"
+   "document::tests::verification_methods::apply_update_accepts_embedded_capability_invocation",
+   "document::tests::signed_updates::apply_update_rejects_vm_not_in_capability_invocation",
+   "document::tests::verification_methods::apply_update_rejects_embedded_object_with_foreign_id"
   ]
  },
  {
@@ -497,9 +497,9 @@
    }
   ],
   "tests": [
-   "document::tests::construct_signed_update_rejects_failing_patch",
-   "document::tests::update_rejects_id_change",
-   "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update"
+   "document::tests::signed_updates::construct_signed_update_rejects_failing_patch",
+   "document::tests::signed_updates::update_rejects_id_change",
+   "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update"
   ]
  },
  {
@@ -514,9 +514,9 @@
    }
   ],
   "tests": [
-   "document::tests::construct_signed_update_rejects_failing_patch",
-   "document::tests::update_rejects_id_change",
-   "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update"
+   "document::tests::signed_updates::construct_signed_update_rejects_failing_patch",
+   "document::tests::signed_updates::update_rejects_id_change",
+   "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update"
   ]
  },
  {
@@ -531,9 +531,9 @@
    }
   ],
   "tests": [
-   "document::tests::construct_signed_update_rejects_failing_patch",
-   "document::tests::update_rejects_id_change",
-   "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update"
+   "document::tests::signed_updates::construct_signed_update_rejects_failing_patch",
+   "document::tests::signed_updates::update_rejects_id_change",
+   "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update"
   ]
  },
  {
@@ -584,7 +584,7 @@
    }
   ],
   "tests": [
-   "document::tests::update_rejects_vm_not_in_capability_invocation"
+   "document::tests::signed_updates::update_rejects_vm_not_in_capability_invocation"
   ]
  },
  {
@@ -599,7 +599,7 @@
    }
   ],
   "tests": [
-   "document::tests::update_rejects_vm_not_in_capability_invocation"
+   "document::tests::signed_updates::update_rejects_vm_not_in_capability_invocation"
   ]
  },
  {
@@ -614,8 +614,8 @@
    }
   ],
   "tests": [
-   "document::tests::construct_signed_update_rejects_reference_to_missing_verification_method",
-   "document::tests::apply_update_rejects_reference_to_missing_verification_method"
+   "document::tests::verification_methods::construct_signed_update_rejects_reference_to_missing_verification_method",
+   "document::tests::verification_methods::apply_update_rejects_reference_to_missing_verification_method"
   ]
  },
  {
@@ -630,12 +630,12 @@
    }
   ],
   "tests": [
-   "document::tests::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
-   "document::tests::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
-   "document::tests::apply_update_rejects_a_signing_method_controlled_by_another_did",
-   "document::tests::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
-   "document::tests::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
-   "document::tests::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1"
+   "document::tests::verification_methods::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
+   "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
+   "document::tests::verification_methods::apply_update_rejects_a_signing_method_controlled_by_another_did",
+   "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
+   "document::tests::verification_methods::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
+   "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1"
   ]
  },
  {
@@ -650,12 +650,12 @@
    }
   ],
   "tests": [
-   "document::tests::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
-   "document::tests::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
-   "document::tests::apply_update_rejects_a_signing_method_controlled_by_another_did",
-   "document::tests::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
-   "document::tests::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
-   "document::tests::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1"
+   "document::tests::verification_methods::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
+   "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
+   "document::tests::verification_methods::apply_update_rejects_a_signing_method_controlled_by_another_did",
+   "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
+   "document::tests::verification_methods::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
+   "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1"
   ]
  },
  {
@@ -670,12 +670,12 @@
    }
   ],
   "tests": [
-   "document::tests::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
-   "document::tests::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
-   "document::tests::apply_update_rejects_a_signing_method_controlled_by_another_did",
-   "document::tests::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
-   "document::tests::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
-   "document::tests::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1"
+   "document::tests::verification_methods::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
+   "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
+   "document::tests::verification_methods::apply_update_rejects_a_signing_method_controlled_by_another_did",
+   "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
+   "document::tests::verification_methods::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
+   "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1"
   ]
  },
  {
@@ -690,8 +690,8 @@
    }
   ],
   "tests": [
-   "document::tests::data_integrity_config_shape",
-   "document::tests::data_integrity_config_is_the_full_literal"
+   "document::tests::update_format::data_integrity_config_shape",
+   "document::tests::update_format::data_integrity_config_is_the_full_literal"
   ]
  },
  {
@@ -706,8 +706,8 @@
    }
   ],
   "tests": [
-   "document::tests::data_integrity_config_shape",
-   "document::tests::data_integrity_config_is_the_full_literal"
+   "document::tests::update_format::data_integrity_config_shape",
+   "document::tests::update_format::data_integrity_config_is_the_full_literal"
   ]
  },
  {

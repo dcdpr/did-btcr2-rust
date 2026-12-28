@@ -1,3 +1,6 @@
+//! Integers and decimals no double holds, refused at every parse and before signing;
+//! and refusals that keep their cause as the source.
+
 use super::*;
 
 /// RFC 8785 §3.1: every document parse refuses an integer no double

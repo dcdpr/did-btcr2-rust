@@ -1,3 +1,5 @@
+//! The document's tests, by topic, and the helpers the topics share.
+
 use super::*;
 use crate::key::SecretKey;
 use crate::test_vectors::read_vendor_copy;
@@ -135,8 +137,9 @@ fn genesis_with(change: fn(&mut Value)) -> Value {
 }
 
 /// The endpoint-placeholder genesis with one extra top-level `padding`
-/// member, parsed as an intermediate document (so a failure below is
-/// isolated to the bound, not to the intermediate document's shape).
+/// member, parsed as an intermediate document (so a failure of its
+/// caller is isolated to the bound, not to the intermediate document's
+/// shape).
 fn padded_intermediate(padding: Value) -> (Value, IntermediateDocument) {
     let mut genesis = genesis_with_placeholder_in_an_endpoint();
     genesis["padding"] = padding;
@@ -281,18 +284,8 @@ pub(crate) fn genesis_not_available_detail(did: &Did) -> String {
     )
 }
 
-// ──────────────────────────────────────────────────────────────────────
-// acceptance tests.
-//
-// A resolved `DocumentFields<Did>` parses with an empty or absent
-// `capabilityInvocation` or `service`, as the intermediate
-// `DocumentFields<String>` does: the spec lists both among the properties a
-// DID document "can optionally include" (did-btcr2/src/data-structures.md:64-71).
-// ──────────────────────────────────────────────────────────────────────
-
-/// Minimum valid resolved-DID JSON document. Used as a base by the
-/// acceptance tests, which empty or remove one field before running
-/// TryFrom.
+/// Minimum valid resolved-DID JSON document. Used as a base by
+/// tests that change, empty or remove one field before parsing it.
 ///
 /// Re-homed onto the regtest k1 qgpakaw4 resolved didDocument (one
 /// capabilityInvocation entry and 3 SingletonBeacon services), read from
@@ -301,18 +294,6 @@ pub(crate) fn genesis_not_available_detail(did: &Did) -> String {
 fn valid_resolved_doc_json() -> Value {
     read_vendor_copy("regtest/k1/qgpakaw4/resolve/output.json")["didDocument"].clone()
 }
-
-// ──────────────────────────────────────────────────────────────────────
-// Signed-update construction (Document::construct_signed_update).
-//
-// These cover: the round-trip through apply_update (the keystone), the
-// three pre-sign guards + id-immutability rejection, the Data Integrity
-// Config shape, the proofValue encoding, no-self-mutation, a wrong version
-// failing the resolver dedup, and a pinned deterministic golden vector.
-//
-// Source spec lines are cited inline (e.g. update.md:90) rather than the
-// project's internal requirement ids.
-// ──────────────────────────────────────────────────────────────────────
 
 /// Fixed secret key for the construction tests. Any fixed valid secp256k1
 /// key works; `[7u8; 32]` is chosen for reproducibility (its public key
@@ -367,14 +348,6 @@ fn benign_patch(vm_id: &str) -> Patch {
     ]))
     .expect("benign patch is a valid RFC 6902 op array")
 }
-
-// ──────────────────────────────────────────────────────────────────────
-// Round-trip + integration tests.
-//
-// These prove the announce primitive feeds the resolver's signal
-// extraction end-to-end, and that a create -> update -> deactivate ->
-// re-resolve flow terminates with deactivated == true.
-// ──────────────────────────────────────────────────────────────────────
 
 /// Test bridge: turn a [`SignedBeaconTx`] into an
 /// `esploda::esplora::Transaction` with a synthetic `Status::Confirmed`.

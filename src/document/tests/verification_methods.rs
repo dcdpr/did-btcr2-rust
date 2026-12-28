@@ -1,3 +1,6 @@
+//! Verification methods: embedded or referenced in a relationship, of the document or
+//! of another DID, and which of them can sign an update.
+
 use super::*;
 
 /// A verification method object carrying a freshly generated key, for
