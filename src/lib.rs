@@ -118,6 +118,7 @@ mod cas_store_cases;
 mod test_signing;
 
 #[cfg(test)]
+#[path = "../tests/vectors/loader.rs"]
 mod test_vectors;
 
 #[cfg(any(test, feature = "test-support"))]

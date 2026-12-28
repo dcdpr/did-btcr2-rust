@@ -486,7 +486,7 @@ mod tests {
     /// fails here or in the core's own check of the same tree.
     #[test]
     fn the_committed_cas_stores_hold_exactly_the_objects_the_core_lists() {
-        const CORE: &str = include_str!("../../../src/test_vectors.rs");
+        const CORE: &str = include_str!("../../../tests/vectors/loader.rs");
         let header = "pub(crate) const ALL_CAS_OBJECTS: &[&str] = &[";
         let start = CORE
             .find(header)
