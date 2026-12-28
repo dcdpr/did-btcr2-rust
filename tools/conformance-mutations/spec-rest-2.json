@@ -2,10 +2,10 @@
  {
   "row": "resolve.md:parse-rendered-template-conformant-doc",
   "label": "a",
-  "desc": "`src/document.rs` `deterministically_generate`: `@context` deleted from the k1 template",
+  "desc": "`src/document/genesis.rs` `deterministically_generate`: `@context` deleted from the k1 template",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/genesis.rs",
     "old": "            \"id\": did.encode(),\n            \"@context\": [DID_CORE_V1_1_CONTEXT, BTCR2_V1_CONTEXT],\n            \"verificationMethod\": [{\n                \"id\": verification_method_id,",
     "new": "            \"id\": did.encode(),\n            \"verificationMethod\": [{\n                \"id\": verification_method_id,"
    }

@@ -515,10 +515,10 @@
  {
   "row": "data-structures.md:sidecar-object-shape",
   "label": "a",
-  "desc": "`src/document.rs` `SidecarData::deserialize`: a sidecar that is not a JSON object reads as an empty one",
+  "desc": "`src/document/resolution.rs` `SidecarData::deserialize`: a sidecar that is not a JSON object reads as an empty one",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/resolution.rs",
     "old": "        deserializer.deserialize_map(SidecarVisitor)",
     "new": "        match Value::deserialize(deserializer)? {\n            value @ Value::Object(_) => value\n                .deserialize_map(SidecarVisitor)\n                .map_err(serde::de::Error::custom),\n            _ => Ok(SidecarData::default()),\n        }"
    }
@@ -530,10 +530,10 @@
  {
   "row": "data-structures.md:sidecar-object-shape",
   "label": "b",
-  "desc": "`src/document.rs` `SidecarData::deserialize`: an `updates` member that is not an array reads as absent",
+  "desc": "`src/document/resolution.rs` `SidecarData::deserialize`: an `updates` member that is not an array reads as absent",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/resolution.rs",
     "old": "                let updates = take_array_member(&mut members, \"updates\")?;",
     "new": "                let updates = members.remove(\"updates\").and_then(|v| v.as_array().cloned());"
    }
@@ -545,10 +545,10 @@
  {
   "row": "data-structures.md:sidecar-object-shape",
   "label": "c",
-  "desc": "`src/document.rs` `SidecarData::deserialize`: a `casUpdates` member that is not an array reads as absent",
+  "desc": "`src/document/resolution.rs` `SidecarData::deserialize`: a `casUpdates` member that is not an array reads as absent",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/resolution.rs",
     "old": "                let cas_updates = take_array_member(&mut members, \"casUpdates\")?;",
     "new": "                let cas_updates = members.remove(\"casUpdates\").and_then(|v| v.as_array().cloned());"
    }
@@ -560,10 +560,10 @@
  {
   "row": "data-structures.md:sidecar-object-shape",
   "label": "d",
-  "desc": "`src/document.rs` `SidecarData::deserialize`: an `smtProofs` member that is not an array reads as absent",
+  "desc": "`src/document/resolution.rs` `SidecarData::deserialize`: an `smtProofs` member that is not an array reads as absent",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/resolution.rs",
     "old": "                let smt_proofs = take_array_member(&mut members, \"smtProofs\")?;",
     "new": "                let smt_proofs = members.remove(\"smtProofs\").and_then(|v| v.as_array().cloned());"
    }
@@ -575,10 +575,10 @@
  {
   "row": "data-structures.md:sidecar-object-shape",
   "label": "e",
-  "desc": "`src/document.rs` `SidecarData::deserialize`: a `null` member reads as absent",
+  "desc": "`src/document/resolution.rs` `SidecarData::deserialize`: a `null` member reads as absent",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/resolution.rs",
     "old": "                    if value.is_null() {",
     "new": "                    if value.is_null() {\n                        continue;\n                    }\n                    if false {"
    }

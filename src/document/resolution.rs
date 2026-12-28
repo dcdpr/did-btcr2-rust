@@ -1,3 +1,5 @@
+//! The resolution types: options, sidecar data, and the result with its metadata.
+
 use super::{Document, InitialDocument};
 use crate::aggregate::{CasAnnouncement, CasUpdatesEntry};
 use crate::error::Btcr2Error;

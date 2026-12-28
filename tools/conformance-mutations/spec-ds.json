@@ -81,10 +81,10 @@
  {
   "row": "deactivate.md:add-deactivated-true",
   "label": "a",
-  "desc": "`src/document.rs` `Document::deactivate`: the patch path `/deactivated` becomes `/deactivatedX`",
+  "desc": "`src/document/signed_update.rs` `Document::deactivate`: the patch path `/deactivated` becomes `/deactivatedX`",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "            {\"op\": \"add\", \"path\": \"/deactivated\", \"value\": true}\n        ]))\n        .expect(\"the static deactivate patch",
     "new": "            {\"op\": \"add\", \"path\": \"/deactivatedX\", \"value\": true}\n        ]))\n        .expect(\"the static deactivate patch"
    }
@@ -193,10 +193,10 @@
  {
   "row": "data-structures.md:did-doc-required-properties",
   "label": "a",
-  "desc": "`src/document.rs` `DocumentFields::try_from`: the `@context` presence/null check removed",
+  "desc": "`src/document/fields.rs` `DocumentFields::try_from`: the `@context` presence/null check removed",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/fields.rs",
     "old": "if value[\"@context\"].is_null() {",
     "new": "if false && value[\"@context\"].is_null() {"
    }
@@ -210,10 +210,10 @@
  {
   "row": "data-structures.md:did-doc-required-properties",
   "label": "b",
-  "desc": "`src/document.rs` `DocumentFields::try_from`: a missing top-level `id` falls back to a fixed valid DID instead of `?`",
+  "desc": "`src/document/fields.rs` `DocumentFields::try_from`: a missing top-level `id` falls back to a fixed valid DID instead of `?`",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/fields.rs",
     "old": "        let id = T::parse_id(string_from_object(value, \"id\")?)?;",
     "new": "        let id = T::parse_id(\n            string_from_object(value, \"id\")\n                .unwrap_or(\"did:btcr2:k1qgpakaw4lwemekywf0lyth9hf6j8r2td7gqtrs4aztqfky50jnx7s8gfapup6\"),\n        )?;"
    }
@@ -227,10 +227,10 @@
  {
   "row": "data-structures.md:did-doc-required-properties",
   "label": "c",
-  "desc": "`src/document.rs` `check_genesis_id`: a genesis document whose `id` is another DID is accepted on create and resolve",
+  "desc": "`src/document/genesis.rs` `check_genesis_id`: a genesis document whose `id` is another DID is accepted on create and resolve",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/genesis.rs",
     "old": "    if initial.fields.id != *did {",
     "new": "    if false && initial.fields.id != *did {"
    }
@@ -244,10 +244,10 @@
  {
   "row": "data-structures.md:did-doc-required-properties",
   "label": "d",
-  "desc": "`src/document.rs` `check_context`: the first-entry check removed",
+  "desc": "`src/document/fields.rs` `check_context`: the first-entry check removed",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/fields.rs",
     "old": "    if entries.first().and_then(Value::as_str) != Some(DID_CORE_V1_1_CONTEXT) {",
     "new": "    if false && entries.first().and_then(Value::as_str) != Some(DID_CORE_V1_1_CONTEXT) {"
    }
@@ -265,10 +265,10 @@
  {
   "row": "data-structures.md:did-doc-required-properties",
   "label": "e",
-  "desc": "`src/document.rs` `check_context`: the btcr2-membership check removed",
+  "desc": "`src/document/fields.rs` `check_context`: the btcr2-membership check removed",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/fields.rs",
     "old": "    if !entries.iter().skip(1).any(names_btcr2) {",
     "new": "    if false && !entries.iter().skip(1).any(names_btcr2) {"
    }
@@ -286,10 +286,10 @@
  {
   "row": "data-structures.md:did-doc-required-properties",
   "label": "f",
-  "desc": "`src/document.rs` `check_context`: the entry-type check removed",
+  "desc": "`src/document/fields.rs` `check_context`: the entry-type check removed",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/fields.rs",
     "old": "        if !(entry.is_string() || entry.is_object()) {",
     "new": "        if false && !(entry.is_string() || entry.is_object()) {"
    }
@@ -307,10 +307,10 @@
  {
   "row": "data-structures.md:relative-did-url-resolved-against-id",
   "label": "a",
-  "desc": "`src/document.rs` `absolutize_did_url`: a relative DID URL is returned as written, never resolved against the document `id`",
+  "desc": "`src/document/did_url.rs` `absolutize_did_url`: a relative DID URL is returned as written, never resolved against the document `id`",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/did_url.rs",
     "old": "    if has_scheme(reference) {\n        return reference.to_owned();\n    }",
     "new": "    if true || has_scheme(reference) {\n        return reference.to_owned();\n    }"
    }
@@ -322,10 +322,10 @@
  {
   "row": "data-structures.md:relative-did-url-resolved-against-id",
   "label": "b",
-  "desc": "`src/document.rs` `DocumentFields::invoking_public_key`: a `capabilityInvocation` entry is compared as written, not resolved against the document `id`",
+  "desc": "`src/document/signed_update.rs` `DocumentFields::invoking_public_key`: a `capabilityInvocation` entry is compared as written, not resolved against the document `id`",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "                absolutize_did_url(id, &self.id) == target",
     "new": "                *id == target"
    }
@@ -386,10 +386,10 @@
  {
   "row": "data-structures.md:patch-result-conformant-doc",
   "label": "a",
-  "desc": "`src/document.rs` `relationship_from_value`: an embedded verification method's missing or non-string `type` read as an empty string",
+  "desc": "`src/document/fields.rs` `relationship_from_value`: an embedded verification method's missing or non-string `type` read as an empty string",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/fields.rs",
     "old": "                type_: required(\"type\")?.to_string(),",
     "new": "                type_: required(\"type\").unwrap_or_default().to_string(),"
    }
@@ -401,10 +401,10 @@
  {
   "row": "data-structures.md:patch-result-conformant-doc",
   "label": "b",
-  "desc": "`src/document.rs` `apply_update`: a patched document that fails the re-parse falls back to `self.fields.clone()`",
+  "desc": "`src/document/signed_update.rs` `apply_update`: a patched document that fails the re-parse falls back to `self.fields.clone()`",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "        let fields = DocumentFields::try_from((&patched, None)).map_err(|e| {\n            Btcr2Error::invalid_did_update(\"updated DID document is non-conformant\")\n                .with_source(Btcr2Error::from(e))\n        })?;",
     "new": "        let fields = DocumentFields::try_from((&patched, None))\n            .unwrap_or_else(|_| self.fields.clone());"
    }
@@ -447,10 +447,10 @@
  {
   "row": "data-structures.md:target-hash-result-of-patch",
   "label": "a",
-  "desc": "`src/document.rs` `apply_update`: `candidate_hash != update.target_hash` becomes `false && …`",
+  "desc": "`src/document/signed_update.rs` `apply_update`: `candidate_hash != update.target_hash` becomes `false && …`",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "if candidate_hash != update.target_hash {",
     "new": "if false && candidate_hash != update.target_hash {"
    }
@@ -463,10 +463,10 @@
  {
   "row": "data-structures.md:target-hash-result-of-patch",
   "label": "b",
-  "desc": "`src/document.rs` `construct_unsigned_update`: the source document's hash is written as `targetHash`",
+  "desc": "`src/document/signed_update.rs` `construct_unsigned_update`: the source document's hash is written as `targetHash`",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "            UnsecuredUpdate::construct(patch, source_hash, target_hash, target_version_id);",
     "new": "            UnsecuredUpdate::construct(patch, source_hash, source_hash, target_version_id);"
    }
@@ -495,10 +495,10 @@
  {
   "row": "data-structures.md:data-integrity-config-properties",
   "label": "b",
-  "desc": "`src/document.rs` `construct_signed_update`: the proof `verificationMethod` is `\"#wrong\"`",
+  "desc": "`src/document/signed_update.rs` `construct_signed_update`: the proof `verificationMethod` is `\"#wrong\"`",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "            proof_purpose: ProofPurpose::CapabilityInvocation,\n            verification_method: absolutize_did_url(verification_method_id, &self.fields.id),",
     "new": "            proof_purpose: ProofPurpose::CapabilityInvocation,\n            verification_method: \"#wrong\".to_string(),"
    }
@@ -511,10 +511,10 @@
  {
   "row": "data-structures.md:data-integrity-config-properties",
   "label": "c",
-  "desc": "`src/document.rs` `construct_signed_update`: the proof `capabilityAction` is `\"Read\"`",
+  "desc": "`src/document/signed_update.rs` `construct_signed_update`: the proof `capabilityAction` is `\"Read\"`",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "            capability_action: \"Write\".to_string(),\n            invocation_target: None,\n        };\n\n        // Sign over the unsigned update with the caller's key.",
     "new": "            capability_action: \"Read\".to_string(),\n            invocation_target: None,\n        };\n\n        // Sign over the unsigned update with the caller's key."
    }
@@ -567,10 +567,10 @@
  {
   "row": "data-structures.md:capability-action-write",
   "label": "a",
-  "desc": "`src/document.rs` `construct_signed_update`: the proof `capabilityAction` is `\"Read\"`",
+  "desc": "`src/document/signed_update.rs` `construct_signed_update`: the proof `capabilityAction` is `\"Read\"`",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "            capability_action: \"Write\".to_string(),\n            invocation_target: None,\n        };\n\n        // Sign over the unsigned update with the caller's key.",
     "new": "            capability_action: \"Read\".to_string(),\n            invocation_target: None,\n        };\n\n        // Sign over the unsigned update with the caller's key."
    }
@@ -583,10 +583,10 @@
  {
   "row": "data-structures.md:capability-action-write",
   "label": "b",
-  "desc": "`src/document.rs` `apply_update`: the `capabilityAction == \"Write\"` check disabled",
+  "desc": "`src/document/signed_update.rs` `apply_update`: the `capabilityAction == \"Write\"` check disabled",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "if proof.capability_action != \"Write\" {",
     "new": "if false && proof.capability_action != \"Write\" {"
    }
@@ -599,10 +599,10 @@
  {
   "row": "data-structures.md:proof-purpose-capability-invocation",
   "label": "a",
-  "desc": "`src/document.rs` `apply_update` and `src/cryptosuite.rs` `data_integrity_verify_proof`: both proofPurpose checks disabled",
+  "desc": "`src/document/signed_update.rs` `apply_update` and `src/cryptosuite.rs` `data_integrity_verify_proof`: both proofPurpose checks disabled",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "if proof.proof_purpose != ProofPurpose::CapabilityInvocation {",
     "new": "if false && proof.proof_purpose != ProofPurpose::CapabilityInvocation {"
    },
@@ -622,10 +622,10 @@
  {
   "row": "data-structures.md:proof-purpose-capability-invocation",
   "label": "b",
-  "desc": "`src/document.rs` `apply_update`: the root-capability (`proof.capability`) check disabled",
+  "desc": "`src/document/signed_update.rs` `apply_update`: the root-capability (`proof.capability`) check disabled",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "if proof.capability != expected_capability {",
     "new": "if false && proof.capability != expected_capability {"
    }
@@ -640,10 +640,10 @@
  {
   "row": "data-structures.md:proof-purpose-capability-invocation",
   "label": "c",
-  "desc": "`src/document.rs` `apply_update`: the proof verification result is discarded",
+  "desc": "`src/document/signed_update.rs` `apply_update`: the proof verification result is discarded",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "        CryptoSuite\n            .data_integrity_verify_proof(public_key, update, &ProofPurpose::CapabilityInvocation)\n            .map_err(|e| {\n                Btcr2Error::invalid_did_update(\"update proof failed verification\").with_source(e)\n            })?;",
     "new": "        let _ = CryptoSuite.data_integrity_verify_proof(\n            public_key,\n            update,\n            &ProofPurpose::CapabilityInvocation,\n        );"
    }
@@ -658,10 +658,10 @@
  {
   "row": "data-structures.md:proof-purpose-capability-invocation",
   "label": "d",
-  "desc": "`src/document.rs` `construct_signed_update`: the proof is built with `proofPurpose` `assertionMethod`",
+  "desc": "`src/document/signed_update.rs` `construct_signed_update`: the proof is built with `proofPurpose` `assertionMethod`",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "            proof_purpose: ProofPurpose::CapabilityInvocation,\n            verification_method: absolutize_did_url(verification_method_id, &self.fields.id),",
     "new": "            proof_purpose: ProofPurpose::AssertionMethod,\n            verification_method: absolutize_did_url(verification_method_id, &self.fields.id),"
    }

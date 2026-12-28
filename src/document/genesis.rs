@@ -1,3 +1,5 @@
+//! Initial documents: generated from a key DID, or taken from a genesis document that matches the DID's hash.
+
 use super::{
     BTCR2_V1_CONTEXT, DID_CORE_V1_1_CONTEXT, DID_PLACEHOLDER, Document, DocumentFields,
     DocumentMode, Error, InitialDocument, IntermediateDocument, ResolutionOptions, document_value,

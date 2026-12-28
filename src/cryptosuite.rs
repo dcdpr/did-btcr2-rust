@@ -888,8 +888,8 @@ mod tests {
             .create_proof(&unsigned, proof_inner(), &test_secret_key())
             .expect("signing with a valid key must succeed");
 
-        // Assemble the signed Update JSON exactly as construct_signed_update does
-        // (document.rs:774-782): the unsigned JSON with "proof" inserted.
+        // Assemble the signed Update JSON exactly as
+        // `assemble_signed_update` does: the unsigned JSON with "proof" inserted.
         let mut signed_json = unsigned.json;
         signed_json
             .as_object_mut()

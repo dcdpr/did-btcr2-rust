@@ -775,7 +775,7 @@
   ],
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/resolution.rs",
     "old": "Err(_) => Self::Ignored(json),",
     "new": "Err(_) => Self::Malformed { id: Vec::new(), json, error },"
    }
@@ -805,7 +805,7 @@
   ],
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/resolution.rs",
     "old": "Ok(proof) => Self::Parsed(proof),",
     "new": "Ok(_) => Self::Ignored(json),"
    }
@@ -868,7 +868,7 @@
   ],
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/resolution.rs",
     "old": "        let Some(hash) = entry.json_document_hash() else {\n            continue;\n        };",
     "new": "        let mut unsigned = entry.as_ref().clone();\n        if let Some(members) = unsigned.as_object_mut() {\n            members.remove(\"proof\");\n        }\n        let Ok(hash) = crate::jcs::hash(&unsigned) else {\n            continue;\n        };"
    }

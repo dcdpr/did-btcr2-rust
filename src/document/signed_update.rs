@@ -1,3 +1,5 @@
+//! Updates of a document: building, signing and deactivating, and applying an announced one.
+
 use super::{Document, DocumentFields, InitialDocument, absolutize_did_url};
 use crate::canonical_hash::CanonicalHash as _;
 use crate::cryptosuite::CryptoSuite;

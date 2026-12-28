@@ -1,3 +1,5 @@
+//! Reading a document's members: the context, verification methods, relationships and beacons.
+
 use super::{BTCR2_V1_CONTEXT, DID_CORE_V1_1_CONTEXT, DocumentFields, Error, absolutize_did_url};
 use crate::beacon::{AddressExt as _, Beacon, BeaconType};
 use crate::error::Btcr2Error;

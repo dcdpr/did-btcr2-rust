@@ -569,13 +569,13 @@
  {
   "row": "create.md:genesis-document-hashed",
   "label": "a",
-  "desc": "`src/document.rs` `InitialDocument::from_external_intermediate`: the genesis bytes are the first 32 bytes of the genesis document's canonical form, used without hashing",
+  "desc": "`src/document/genesis.rs` `InitialDocument::from_external_intermediate`: the genesis bytes are the first 32 bytes of the genesis document's canonical form, used without hashing",
   "tests": [
    "document::tests::parsing::test_from_external_intermediate"
   ],
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/genesis.rs",
     "old": "        let hash = genesis_hash(&doc)?;\n\n        let id_type = IdType::External(hash);",
     "new": "        genesis_hash(&doc)?;\n        let canonical = crate::jcs::canonicalize(doc.as_ref()).unwrap();\n        let unhashed: [u8; 32] = canonical.as_bytes()[..32].try_into().unwrap();\n        let hash = Sha256Hash::from(unhashed);\n\n        let id_type = IdType::External(hash);"
    }
@@ -584,13 +584,13 @@
  {
   "row": "create.md:genesis-document-hashed",
   "label": "b",
-  "desc": "`src/document.rs` `InitialDocument::from_external_intermediate`: the genesis bytes hash an empty JSON object, not the genesis document supplied",
+  "desc": "`src/document/genesis.rs` `InitialDocument::from_external_intermediate`: the genesis bytes hash an empty JSON object, not the genesis document supplied",
   "tests": [
    "document::tests::parsing::test_from_external_intermediate"
   ],
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/genesis.rs",
     "old": "        let hash = genesis_hash(&doc)?;\n\n        let id_type = IdType::External(hash);",
     "new": "        genesis_hash(&doc)?;\n        let hash = crate::jcs::hash(&json!({})).unwrap();\n\n        let id_type = IdType::External(hash);"
    }

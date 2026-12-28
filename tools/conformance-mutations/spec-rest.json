@@ -107,10 +107,10 @@
  {
   "row": "resolve.md:input-through-decode-and-sidecar",
   "label": "b",
-  "desc": "`src/document.rs` `resolve_external`: the genesis-hash comparison skipped (`if false && shipped != hash`)",
+  "desc": "`src/document/genesis.rs` `initial_from_genesis_value`: the genesis-hash comparison skipped (`if false && shipped != hash`)",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/genesis.rs",
     "old": "if shipped != hash {",
     "new": "if false && shipped != hash {"
    }
@@ -124,10 +124,10 @@
  {
   "row": "resolve.md:input-through-decode-and-sidecar",
   "label": "c",
-  "desc": "`src/document.rs` `build_update_lookup_table`: the sidecar's update lookup table keyed by the unsigned update's hash instead of the signed update's JSON Document Hash",
+  "desc": "`src/document/resolution.rs` `build_update_lookup_table`: the sidecar's update lookup table keyed by the unsigned update's hash instead of the signed update's JSON Document Hash",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/resolution.rs",
     "old": "        let Some(hash) = entry.json_document_hash() else {\n            continue;\n        };",
     "new": "        let mut unsigned = entry.as_ref().clone();\n        if let Some(members) = unsigned.as_object_mut() {\n            members.remove(\"proof\");\n        }\n        let Ok(hash) = crate::jcs::hash(&unsigned) else {\n            continue;\n        };"
    }
@@ -179,10 +179,10 @@
  {
   "row": "resolve.md:process-genesis-document-placeholder",
   "label": "a",
-  "desc": "`src/document.rs` `IntermediateDocument::into_initial`: the `check_genesis_id` call dropped",
+  "desc": "`src/document/genesis.rs` `IntermediateDocument::into_initial`: the `check_genesis_id` call dropped",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/genesis.rs",
     "old": "        check_genesis_id(&initial, did)?;\n        Ok(initial)",
     "new": "        let _ = check_genesis_id;\n        Ok(initial)"
    }
@@ -200,10 +200,10 @@
  {
   "row": "resolve.md:process-genesis-document-placeholder",
   "label": "b",
-  "desc": "`src/document.rs` `replace_text`: placeholder substitution replaces only the first occurrence (`replacen(.., 1)`)",
+  "desc": "`src/document/genesis.rs` `replace_text`: placeholder substitution replaces only the first occurrence (`replacen(.., 1)`)",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/genesis.rs",
     "old": "let replaced = text.replace(from, to);",
     "new": "let replaced = text.replacen(from, to, 1);"
    }
@@ -220,10 +220,10 @@
  {
   "row": "resolve.md:process-genesis-document-placeholder",
   "label": "c",
-  "desc": "`src/document.rs` `IntermediateDocument::into_initial`: the placeholder is replaced in serde_json's serialization of the genesis document, not its RFC 8785 text",
+  "desc": "`src/document/genesis.rs` `IntermediateDocument::into_initial`: the placeholder is replaced in serde_json's serialization of the genesis document, not its RFC 8785 text",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/genesis.rs",
     "old": "let text = crate::jcs::canonicalize(&self.json_data).map_err(|e| {",
     "new": "let text = serde_json::to_string(&self.json_data).map_err(|e| {"
    }
@@ -241,10 +241,10 @@
  {
   "row": "resolve.md:process-genesis-document-placeholder",
   "label": "d",
-  "desc": "`src/document.rs` `replace_text`: the repeated-member check of the substituted text skipped (two members of one name after substitution collapse to the last)",
+  "desc": "`src/document/genesis.rs` `replace_text`: the repeated-member check of the substituted text skipped (two members of one name after substitution collapse to the last)",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/genesis.rs",
     "old": "    if let Some(pointer) = crate::json::first_repeat(replaced.as_bytes()).map_err(not_json)? {",
     "new": "    if let Some(pointer) = None::<String> {"
    }
@@ -262,10 +262,10 @@
  {
   "row": "resolve.md:process-genesis-document-placeholder",
   "label": "e",
-  "desc": "`src/document.rs` `IntermediateDocument::into_initial`: the text the placeholder is replaced in spells its `_` as the JSON escape `\\u005f` (RFC 8785 writes it plain), so an escaped placeholder is left unsubstituted; in that text every placeholder is escaped",
+  "desc": "`src/document/genesis.rs` `IntermediateDocument::into_initial`: the text the placeholder is replaced in spells its `_` as the JSON escape `\\u005f` (RFC 8785 writes it plain), so an escaped placeholder is left unsubstituted; in that text every placeholder is escaped",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/genesis.rs",
     "old": "let json_data = replace_text(&text, DID_PLACEHOLDER, did.encode())?;",
     "new": "let escaped = format!(\"did:btcr2:{}u005f\", char::from(0x5c_u8));\n        let json_data =\n            replace_text(&text.replace(DID_PLACEHOLDER, &escaped), DID_PLACEHOLDER, did.encode())?;"
    }
@@ -283,10 +283,10 @@
  {
   "row": "resolve.md:process-genesis-document-placeholder",
   "label": "f",
-  "desc": "`src/document.rs` `check_genesis_id`: returns `Ok(())` at once (`if false && initial.fields.id != *did`), so a genesis document whose `id` is another DID is accepted on every path",
+  "desc": "`src/document/genesis.rs` `check_genesis_id`: returns `Ok(())` at once (`if false && initial.fields.id != *did`), so a genesis document whose `id` is another DID is accepted on every path",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/genesis.rs",
     "old": "    if initial.fields.id != *did {",
     "new": "    if false && initial.fields.id != *did {"
    }
@@ -315,10 +315,10 @@
  {
   "row": "resolve.md:render-initial-did-document-bitcoin-uri",
   "label": "b",
-  "desc": "`src/document.rs` `generate_beacons`: the P2TR beacon is left out of the rendered template (two services instead of three)",
+  "desc": "`src/document/genesis.rs` `generate_beacons`: the P2TR beacon is left out of the rendered template (two services instead of three)",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/genesis.rs",
     "old": "        Beacon::new(did.service_id(p2tr_id), BeaconType::Singleton, p2tr_beacon),\n    ])",
     "new": "    ])\n    .map(|beacons| {\n        let _ = (p2tr_id, p2tr_beacon);\n        beacons\n    })"
    }
@@ -331,10 +331,10 @@
  {
   "row": "resolve.md:render-initial-did-document-bitcoin-uri",
   "label": "c",
-  "desc": "`src/document.rs` `generate_beacons`: the `#initialP2PKH` service is rendered with the P2WPKH address and `#initialP2WPKH` with the P2PKH address",
+  "desc": "`src/document/genesis.rs` `generate_beacons`: the `#initialP2PKH` service is rendered with the P2WPKH address and `#initialP2WPKH` with the P2PKH address",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/genesis.rs",
     "old": "            did.service_id(p2pkh_id),\n            BeaconType::Singleton,\n            p2pkh_beacon,\n        ),\n        Beacon::new(\n            did.service_id(p2wpkh_id),\n            BeaconType::Singleton,\n            p2wpkh_beacon,",
     "new": "            did.service_id(p2pkh_id),\n            BeaconType::Singleton,\n            p2wpkh_beacon,\n        ),\n        Beacon::new(\n            did.service_id(p2wpkh_id),\n            BeaconType::Singleton,\n            p2pkh_beacon,"
    }
@@ -347,10 +347,10 @@
  {
   "row": "resolve.md:parse-rendered-template-conformant-doc",
   "label": "a",
-  "desc": "`src/document.rs` `deterministically_generate`: `@context` deleted from the k1 template",
+  "desc": "`src/document/genesis.rs` `deterministically_generate`: `@context` deleted from the k1 template",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/genesis.rs",
     "old": "            \"id\": did.encode(),\n            \"@context\": [DID_CORE_V1_1_CONTEXT, BTCR2_V1_CONTEXT],\n            \"verificationMethod\": [{\n                \"id\": verification_method_id,",
     "new": "            \"id\": did.encode(),\n            \"verificationMethod\": [{\n                \"id\": verification_method_id,"
    }
@@ -422,10 +422,10 @@
  {
   "row": "resolve.md:update-hash-compared-to-signal",
   "label": "a",
-  "desc": "`src/document.rs` `build_update_lookup_table`: the sidecar's update lookup table keyed by the unsigned update's hash instead of the signed update's JSON Document Hash",
+  "desc": "`src/document/resolution.rs` `build_update_lookup_table`: the sidecar's update lookup table keyed by the unsigned update's hash instead of the signed update's JSON Document Hash",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/resolution.rs",
     "old": "        let Some(hash) = entry.json_document_hash() else {\n            continue;\n        };",
     "new": "        let mut unsigned = entry.as_ref().clone();\n        if let Some(members) = unsigned.as_object_mut() {\n            members.remove(\"proof\");\n        }\n        let Ok(hash) = crate::jcs::hash(&unsigned) else {\n            continue;\n        };"
    }
@@ -454,10 +454,10 @@
  {
   "row": "resolve.md:capability-invocation-entry-identifies-proof-vm",
   "label": "a",
-  "desc": "`src/document.rs` `invoking_public_key`: the capabilityInvocation lookup falls back to the first entry instead of refusing",
+  "desc": "`src/document/signed_update.rs` `invoking_public_key`: the capabilityInvocation lookup falls back to the first entry instead of refusing",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "                absolutize_did_url(id, &self.id) == target\n            })\n            .ok_or_else(|| {",
     "new": "                absolutize_did_url(id, &self.id) == target\n            })\n            .or_else(|| self.capability_invocation.iter().next())\n            .ok_or_else(|| {"
    }
@@ -471,10 +471,10 @@
  {
   "row": "resolve.md:capability-invocation-entry-identifies-proof-vm",
   "label": "b",
-  "desc": "`src/document.rs` `invoking_public_key`: the embedded-object arm never matches",
+  "desc": "`src/document/signed_update.rs` `invoking_public_key`: the embedded-object arm never matches",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "                absolutize_did_url(id, &self.id) == target\n            })\n            .ok_or_else(|| {",
     "new": "                matches!(entry, VerificationRelationship::Reference(_))\n                    && absolutize_did_url(id, &self.id) == target\n            })\n            .ok_or_else(|| {"
    }
@@ -488,10 +488,10 @@
  {
   "row": "update.md:apply-patch-invalid-did-update-on-failure",
   "label": "a",
-  "desc": "`src/document.rs` `construct_unsigned_update`: the patch result ignored (`let _ = apply_patch_bounded(..)`)",
+  "desc": "`src/document/signed_update.rs` `construct_unsigned_update`: the patch result ignored (`let _ = apply_patch_bounded(..)`)",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "        apply_patch_bounded(&mut target_value, patch)?;\n\n        check_id_unchanged(",
     "new": "        let _ = apply_patch_bounded(&mut target_value, patch);\n\n        check_id_unchanged("
    }
@@ -505,10 +505,10 @@
  {
   "row": "update.md:apply-patch-invalid-did-update-on-failure",
   "label": "b",
-  "desc": "`src/document.rs` `construct_unsigned_update`: the `check_id_unchanged` call dropped",
+  "desc": "`src/document/signed_update.rs` `construct_unsigned_update`: the `check_id_unchanged` call dropped",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "        check_id_unchanged(&self.json_data, &target_value)?;\n\n        // Re-validate conformance",
     "new": "        // Re-validate conformance"
    }
@@ -522,10 +522,10 @@
  {
   "row": "update.md:apply-patch-invalid-did-update-on-failure",
   "label": "c",
-  "desc": "`src/document.rs` `construct_unsigned_update`: the conformance re-parse of the patched document skipped (the source document stands in)",
+  "desc": "`src/document/signed_update.rs` `construct_unsigned_update`: the conformance re-parse of the patched document skipped (the source document stands in)",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "        let target = Document::from_json_value(target_value).map_err(|e| {\n            Btcr2Error::invalid_did_update(\"patched document is non-conformant\").with_source(e)\n        })?;",
     "new": "        let target = Document::from_json_value(target_value.clone()).unwrap_or_else(|_| self.clone());"
    }
@@ -575,10 +575,10 @@
  {
   "row": "update.md:invalid-did-update-capability-invocation-lacks-id",
   "label": "a",
-  "desc": "`src/document.rs` `invoking_public_key`: an id no `capabilityInvocation` entry names falls back to a referenced entry, so a method of `verificationMethod` outside the set is accepted",
+  "desc": "`src/document/signed_update.rs` `invoking_public_key`: an id no `capabilityInvocation` entry names falls back to a referenced entry, so a method of `verificationMethod` outside the set is accepted",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "                absolutize_did_url(id, &self.id) == target\n            })\n            .ok_or_else(|| {",
     "new": "                absolutize_did_url(id, &self.id) == target\n            })\n            .or_else(|| {\n                self.capability_invocation\n                    .iter()\n                    .find(|entry| matches!(entry, VerificationRelationship::Reference(_)))\n            })\n            .ok_or_else(|| {"
    }
@@ -590,10 +590,10 @@
  {
   "row": "update.md:invalid-did-update-capability-invocation-lacks-id",
   "label": "b",
-  "desc": "`src/document.rs` `construct_signed_update`: the signing key is read from `verificationMethod` directly, without the `capabilityInvocation` lookup",
+  "desc": "`src/document/signed_update.rs` `construct_signed_update`: the signing key is read from `verificationMethod` directly, without the `capabilityInvocation` lookup",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "        let public_key = self.fields.invoking_public_key(verification_method_id)?;",
     "new": "        let public_key = self\n            .fields\n            .verification_method\n            .iter()\n            .find(|method| {\n                absolutize_did_url(&method.id.0, &self.fields.id)\n                    == absolutize_did_url(verification_method_id, &self.fields.id)\n            })\n            .and_then(|method| method.public_key_multibase.as_deref())\n            .and_then(|multikey| PublicKey::from_multikey(multikey).ok())\n            .ok_or_else(|| Btcr2Error::invalid_did_update(\"no such verification method\"))?;"
    }
@@ -605,10 +605,10 @@
  {
   "row": "update.md:invalid-did-update-referenced-vm-missing",
   "label": "a",
-  "desc": "`src/document.rs` `invoking_public_key`: the signing-method lookup falls back to the first verification method",
+  "desc": "`src/document/signed_update.rs` `invoking_public_key`: the signing-method lookup falls back to the first verification method",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "                .find(|method| absolutize_did_url(&method.id.0, &self.id) == target)\n",
     "new": "                .find(|method| absolutize_did_url(&method.id.0, &self.id) == target)\n                .or(self.verification_method.first())\n"
    }
@@ -621,10 +621,10 @@
  {
   "row": "update.md:invalid-did-update-signing-method-checks",
   "label": "a",
-  "desc": "`src/document.rs` `check_invoking_method`: the signing method's `type` is not checked",
+  "desc": "`src/document/signed_update.rs` `check_invoking_method`: the signing method's `type` is not checked",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "    if type_ != \"Multikey\" {",
     "new": "    if false && type_ != \"Multikey\" {"
    }
@@ -641,10 +641,10 @@
  {
   "row": "update.md:invalid-did-update-signing-method-checks",
   "label": "b",
-  "desc": "`src/document.rs` `check_invoking_method`: the signing method's `controller` is not checked",
+  "desc": "`src/document/signed_update.rs` `check_invoking_method`: the signing method's `controller` is not checked",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "    if controller != did {",
     "new": "    if false && controller != did {"
    }
@@ -661,10 +661,10 @@
  {
   "row": "update.md:invalid-did-update-signing-method-checks",
   "label": "c",
-  "desc": "`src/document.rs` `check_invoking_method`: a key that is missing or not a secp256k1 Multikey is replaced by another secp256k1 key instead of refused",
+  "desc": "`src/document/signed_update.rs` `check_invoking_method`: a key that is missing or not a secp256k1 Multikey is replaced by another secp256k1 key instead of refused",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "    decode_invoking_multikey(public_key_multibase)\n}",
     "new": "    decode_invoking_multikey(public_key_multibase)\n        .or_else(|_| decode_invoking_multikey(Some(\"zQ3shMz7nd5uSD9m3MiWn4JPi5HXsPmy2TARFHVZKaQMosELV\")))\n}"
    }
@@ -681,10 +681,10 @@
  {
   "row": "update.md:data-integrity-config-conformant",
   "label": "a",
-  "desc": "`src/document.rs` `construct_signed_update`: the proof `verificationMethod` is empty",
+  "desc": "`src/document/signed_update.rs` `construct_signed_update`: the proof `verificationMethod` is empty",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "            proof_purpose: ProofPurpose::CapabilityInvocation,\n            verification_method: absolutize_did_url(verification_method_id, &self.fields.id),",
     "new": "            proof_purpose: ProofPurpose::CapabilityInvocation,\n            verification_method: String::new(),"
    }
@@ -697,10 +697,10 @@
  {
   "row": "update.md:data-integrity-config-conformant",
   "label": "b",
-  "desc": "`src/document.rs` `construct_signed_update`: the proof `capabilityAction` is `\"Read\"`",
+  "desc": "`src/document/signed_update.rs` `construct_signed_update`: the proof `capabilityAction` is `\"Read\"`",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "            capability_action: \"Write\".to_string(),\n            invocation_target: None,\n        };\n\n        // Sign over",
     "new": "            capability_action: \"Read\".to_string(),\n            invocation_target: None,\n        };\n\n        // Sign over"
    }

@@ -1,3 +1,5 @@
+//! The text of a DID URL: resolving a reference against the DID of its document.
+
 use crate::identifier::Did;
 
 /// Resolve a DID URL reference against the document's DID.
