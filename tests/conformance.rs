@@ -14,12 +14,13 @@
 //! 3. [`every_covered_row_names_a_real_test`] resolves every test a `Covered`
 //!    or `Partial` row cites against the crate's own source and FAILS, naming
 //!    the row and the citation, unless a `#[test] fn` of that name sits at
-//!    that module path and is not `#[ignore]`d. A `Partial` row must also cite
-//!    at least one test and name its missing clause. The supported citation
-//!    form is a library unit test, `<module>::…::<fn>`, in modules that are
-//!    inline or in their own files, `#[path]` followed (see
-//!    [`check_citation`]); any other form (an integration test, a doctest, a
-//!    test in another crate) fails loud rather than passing.
+//!    that module path, is not `#[ignore]`d and is under no `cfg` but those of
+//!    [`TEST_CFGS`]. A `Partial` row must also cite at least one test and name
+//!    its missing clause. The supported citation form is a library unit test,
+//!    `<module>::…::<fn>`, in modules that are inline or in their own files,
+//!    `#[path]` followed (see [`check_citation`]); any other form (an
+//!    integration test, a doctest, a test in another crate) fails loud rather
+//!    than passing.
 //! 4. [`conformance_md_matches_golden`] renders the matrix + gap list to a
 //!    committed `CONFORMANCE.md` golden and asserts they match (BLESS to refresh).
 //! 5. [`parent_index_method_section_matches_snapshot`] cross-checks the vendored
@@ -3002,8 +3003,10 @@ fn render_matrix() -> String {
          (`index_guard`) fails CI on any unaccounted row, and `curated_len_matches_parsed_must_rows`\n\
          fails on a row-count drift. `every_covered_row_names_a_real_test` reads the library source and\n\
          fails on any test a Covered or Partial row cites that names no `#[test] fn` at that module\n\
-         path, or one that is `#[ignore]`d, so a deleted, renamed or ignored test fails the matrix\n\
-         itself; it also fails on a Partial row that cites no test or names no missing clause. Its limit:\n\
+         path, or one that is `#[ignore]`d or that a `cfg` may leave out (on the test, a module or a\n\
+         module file; `cfg(test)` and `cfg(any(test, feature = \"test-support\"))` are accepted), so a\n\
+         deleted, renamed, ignored or configured-out test fails the matrix itself; it also fails on a\n\
+         Partial row that cites no test or names no missing clause. Its limit:\n\
          citations must be library unit tests (`<module>::…::<fn>`), in modules that are inline or in\n\
          their own files (`#[path]` followed); any other form fails the check rather than passing it.\n\
          A Covered or Partial row that declares a rejection must cite tests whose bodies name the error\n\
@@ -3042,6 +3045,9 @@ enum CitationProblem {
     /// inside an inline module, one in a `cfg_attr`, or one that is not a
     /// plain relative path.
     UnsupportedPathAttribute(String),
+    /// `item` is under a `cfg` that is not one of [`TEST_CFGS`], or under a
+    /// `cfg_attr`, so the test may not be compiled.
+    Conditional { item: String, attribute: String },
     /// No `fn` of that name directly in the module.
     NoSuchFunction,
     /// The `fn` exists but carries no `#[test]`.
@@ -3072,12 +3078,23 @@ impl std::fmt::Display for CitationProblem {
                 "`mod {m};` has a path attribute this check does not follow (only a relative \
                  `#[path = \"…\"]` outside inline modules is)"
             ),
+            Self::Conditional { item, attribute } => write!(
+                f,
+                "{item} is under `{attribute}`, so the test may not be compiled (only `{}` are \
+                 accepted)",
+                TEST_CFGS.join("` and `")
+            ),
             Self::NoSuchFunction => write!(f, "no fn of that name in that module"),
             Self::NotATest => write!(f, "the fn carries no #[test]"),
             Self::Ignored => write!(f, "the test is #[ignore]d, so it does not assert"),
         }
     }
 }
+
+/// The conditions a cited test may be compiled under, on the test itself and
+/// on every module and module file that leads to it. Each holds in a unit test
+/// build whatever the platform and the features. `mutate.py` has the same list.
+const TEST_CFGS: &[&str] = &["cfg(test)", r#"cfg(any(test, feature = "test-support"))"#];
 
 /// `line` with exactly `indent` spaces of indentation stripped, or `None` if
 /// it is indented differently.
@@ -3167,15 +3184,16 @@ impl SourceTree {
         let lines: Vec<&str> = text.lines().collect();
         match find_module(&lines, Scope::whole(&lines), top) {
             Ok(Module::OutOfLine { path }) => self.module_file(top, path.as_deref(), lib, "src"),
-            Err(problem @ CitationProblem::UnsupportedPathAttribute(_)) => Err(problem),
-            Ok(Module::Inline(_)) | Err(_) => Err(absent()),
+            Ok(Module::Inline(_)) | Err(CitationProblem::ModuleNotFound(_)) => Err(absent()),
+            Err(problem) => Err(problem),
         }
     }
 
     /// The file of `mod {m};`, declared in the file `declaring` where child
     /// modules are looked up in `children`. With a `#[path]`, it is that path
     /// from the directory of `declaring`; without one, `{children}/{m}.rs`,
-    /// else `{children}/{m}/mod.rs`.
+    /// else `{children}/{m}/mod.rs`. A file with an inner attribute that may
+    /// configure it out is refused.
     fn module_file(
         &self,
         m: &str,
@@ -3191,7 +3209,11 @@ impl SourceTree {
             ],
         };
         match looked_for.iter().find_map(|file| self.file(file)) {
-            Some((file, text)) => Ok(ModuleFile::new(file, text, path.is_some())),
+            Some((file, text)) => {
+                let lines: Vec<&str> = text.lines().collect();
+                check_inner_cfgs(&lines, Scope::whole(&lines), file)?;
+                Ok(ModuleFile::new(file, text, path.is_some()))
+            }
             None => Err(CitationProblem::ModuleFileNotFound {
                 module: m.to_string(),
                 looked_for,
@@ -3349,7 +3371,8 @@ enum Module {
 
 /// The first `mod {m} {` or `mod {m};` directly in `scope`. A `#[path]` inside
 /// an inline module is refused, because rustc resolves it from another
-/// directory than one at the top of a file.
+/// directory than one at the top of a file. So is a module whose attributes,
+/// outer or inner, may configure it out.
 fn find_module(lines: &[&str], scope: Scope, m: &str) -> Result<Module, CitationProblem> {
     let open = format!("mod {m} {{");
     let decl = format!("mod {m};");
@@ -3358,39 +3381,93 @@ fn find_module(lines: &[&str], scope: Scope, m: &str) -> Result<Module, Citation
         .filter_map(|i| Some((i, strip_visibility(at_indent(lines[i], scope.indent)?))))
         .find(|(_, item)| *item == open || *item == decl)
         .ok_or_else(absent)?;
+    let attributes = attributes_above(&lines[scope.from..line]);
+    let named = format!("`mod {m}`");
     if item == decl {
-        return match path_attribute(&lines[scope.from..line]) {
-            Ok(None) => Ok(Module::OutOfLine { path: None }),
-            Ok(path) if scope.indent == 0 => Ok(Module::OutOfLine { path }),
-            _ => Err(CitationProblem::UnsupportedPathAttribute(m.to_string())),
+        let path = match path_attribute(&attributes) {
+            Ok(path) if path.is_none() || scope.indent == 0 => path,
+            _ => return Err(CitationProblem::UnsupportedPathAttribute(m.to_string())),
         };
+        check_cfgs(&attributes, &named)?;
+        return Ok(Module::OutOfLine { path });
     }
+    check_cfgs(&attributes, &named)?;
     let close = format!("{}}}", " ".repeat(scope.indent));
     let from = line + 1;
     let to = (from..scope.to)
         .find(|&i| lines[i] == close)
         .ok_or_else(absent)?;
-    Ok(Module::Inline(Scope {
+    let body = Scope {
         from,
         to,
         indent: scope.indent + 4,
-    }))
+    };
+    check_inner_cfgs(lines, body, &named)?;
+    Ok(Module::Inline(body))
 }
 
-/// The value of the `#[path = "…"]` on the item just below `above`, if it has
-/// one. Its attributes are the lines directly above it, comment lines skipped,
-/// up to a blank line or a line that ends in `}`, `{` or `;`. `Err` for a path
-/// in a `cfg_attr`, and for a value that is absolute, empty or holds an escape.
-fn path_attribute(above: &[&str]) -> Result<Option<String>, ()> {
-    let mut attributes: Vec<&str> = above
+/// `line` trimmed, without a `//` comment. A `//` after an odd number of `"`
+/// is inside a string.
+fn without_comment(line: &str) -> &str {
+    line.match_indices("//")
+        .find(|(i, _)| line[..*i].matches('"').count().is_multiple_of(2))
+        .map_or(line, |(i, _)| &line[..i])
+        .trim()
+}
+
+/// The outer attributes of the item just below `above`, each without its `#[`
+/// and with its lines joined. They are the lines directly above the item, `//`
+/// comments dropped, up to a blank line or a line that ends in `}`, `{` or
+/// `;`.
+fn attributes_above(above: &[&str]) -> Vec<String> {
+    let mut lines: Vec<&str> = above
         .iter()
         .rev()
-        .map(|line| line.trim())
-        .filter(|line| !line.starts_with("//"))
-        .take_while(|line| !line.is_empty() && !line.ends_with(['}', '{', ';']))
+        .take_while(|line| !line.trim().is_empty())
+        .map(|line| without_comment(line))
+        .take_while(|line| !line.ends_with(['}', '{', ';']))
         .collect();
-    attributes.reverse();
-    for attribute in attributes.concat().split("#[").skip(1) {
+    lines.reverse();
+    let attributes = lines.concat();
+    attributes.split("#[").skip(1).map(str::to_string).collect()
+}
+
+/// Refuse `item` when one of `attributes`, each without its `#[` or `#![`, is
+/// a `cfg` that is not one of [`TEST_CFGS`], or a `cfg_attr`: that one can add
+/// a `cfg` or an `ignore`.
+fn check_cfgs(attributes: &[String], item: &str) -> Result<(), CitationProblem> {
+    let bare = |s: &str| s.split_whitespace().collect::<String>();
+    for attribute in attributes {
+        let attribute = attribute.trim();
+        let attribute = attribute.strip_suffix(']').unwrap_or(attribute);
+        if attribute.starts_with("cfg") && !TEST_CFGS.iter().any(|cfg| bare(cfg) == bare(attribute))
+        {
+            return Err(CitationProblem::Conditional {
+                item: item.to_string(),
+                attribute: attribute.to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// [`check_cfgs`] on the inner attributes of the module `item` whose body is
+/// `scope`. rustfmt puts each on a line of its own at the indent of the items;
+/// one that spans lines is not an accepted `cfg`.
+fn check_inner_cfgs(lines: &[&str], scope: Scope, item: &str) -> Result<(), CitationProblem> {
+    let attributes: Vec<String> = lines[scope.from..scope.to]
+        .iter()
+        .filter_map(|line| at_indent(line, scope.indent)?.strip_prefix("#!["))
+        .map(|attribute| without_comment(attribute).to_string())
+        .collect();
+    check_cfgs(&attributes, item)
+}
+
+/// The value of the `#[path = "…"]` among `attributes`, as
+/// [`attributes_above`] gives them, if there is one. `Err` for a path in a
+/// `cfg_attr`, and for a value that is absolute, empty or holds an escape.
+fn path_attribute(attributes: &[String]) -> Result<Option<String>, ()> {
+    for attribute in attributes {
         if attribute.starts_with("cfg_attr") && attribute.contains("path") {
             return Err(());
         }
@@ -3413,14 +3490,15 @@ fn path_attribute(above: &[&str]) -> Result<Option<String>, ()> {
 }
 
 /// Where a `fn {name}(` sits directly inside the inline module path `modules`
-/// of `source`: the module body's first line, the `fn` line and the item
-/// indent. The descent is the one [`find_test_in_source`] documents. A module
-/// in its own file is not in this text, so it is reported as missing.
+/// of `source`: the `fn` line, the item indent and the fn's attributes. The
+/// descent is the one [`find_test_in_source`] documents. A module in its own
+/// file is not in this text, so it is reported as missing. A fn whose
+/// attributes may configure it out is refused.
 fn locate_fn(
     lines: &[&str],
     modules: &[&str],
     name: &str,
-) -> Result<(usize, usize, usize), CitationProblem> {
+) -> Result<(usize, usize, Vec<String>), CitationProblem> {
     let mut scope = Scope::whole(lines);
     for m in modules {
         scope = match find_module(lines, scope, m)? {
@@ -3441,7 +3519,9 @@ fn locate_fn(
     }) else {
         return Err(CitationProblem::NoSuchFunction);
     };
-    Ok((from, fn_line, indent))
+    let attributes = attributes_above(&lines[from..fn_line]);
+    check_cfgs(&attributes, "the fn")?;
+    Ok((fn_line, indent, attributes))
 }
 
 /// The span of `name` if it is a `#[test] fn` directly inside the inline
@@ -3460,24 +3540,11 @@ fn find_test_in_source(
     name: &str,
 ) -> Result<FnSpan, CitationProblem> {
     let lines: Vec<&str> = source.lines().collect();
-    let (from, fn_line, indent) = locate_fn(&lines, modules, name)?;
-
-    let attributes: Vec<&str> = lines[from..fn_line]
-        .iter()
-        .rev()
-        .map(|line| line.trim())
-        .take_while(|line| {
-            !line.is_empty()
-                && !line.starts_with("//")
-                && !line.ends_with('}')
-                && !line.ends_with(';')
-                && !line.ends_with('{')
-        })
-        .collect();
-    if !attributes.contains(&"#[test]") {
+    let (fn_line, indent, attributes) = locate_fn(&lines, modules, name)?;
+    if !attributes.iter().any(|attribute| attribute == "test]") {
         return Err(CitationProblem::NotATest);
     }
-    if attributes.iter().any(|line| line.starts_with("#[ignore")) {
+    if attributes.iter().any(|a| a.starts_with("ignore")) {
         return Err(CitationProblem::Ignored);
     }
     fn_span(&lines, fn_line, indent).ok_or(CitationProblem::NoSuchFunction)
@@ -3491,7 +3558,7 @@ fn find_fn_in_source(
     name: &str,
 ) -> Result<FnSpan, CitationProblem> {
     let lines: Vec<&str> = source.lines().collect();
-    let (_, fn_line, indent) = locate_fn(&lines, modules, name)?;
+    let (fn_line, indent, _) = locate_fn(&lines, modules, name)?;
     fn_span(&lines, fn_line, indent).ok_or(CitationProblem::NoSuchFunction)
 }
 
@@ -3536,7 +3603,8 @@ fn fn_body<'a>(tree: &'a SourceTree, path: &str, find: FindFn) -> Option<Vec<&'a
 /// Supported form: `<top>::<mod>…::<fn>`, a library unit test whose modules are
 /// inline or in their own files; [`SourceTree::module_source`] follows a
 /// `mod m;` to its file, through a `#[path]` too. A module file that is not
-/// there is a problem, as is a file without the test. Every other form (an
+/// there is a problem, as is a file without the test, and a `cfg` on the way
+/// to the test that is not one of [`TEST_CFGS`]. Every other form (an
 /// integration test under `tests/`, a doctest, a test in another crate) fails;
 /// none is skipped. Supporting another form means a new arm here, with a test.
 fn check_citation(tree: &SourceTree, citation: &str) -> Result<FnSpan, CitationProblem> {
@@ -4055,11 +4123,11 @@ fn curated_len_matches_parsed_must_rows() {
 }
 
 /// Every test a `Covered` or `Partial` row cites is a `#[test] fn` of that
-/// name at that module path in the library source, and is not `#[ignore]`d.
-/// FAILS, naming the row and the citation, on a test that was deleted,
-/// renamed, is not a `#[test]`, or is ignored, on a `Covered` or `Partial`
-/// row that cites no test, and on a `Partial` row that names no missing
-/// clause.
+/// name at that module path in the library source, is not `#[ignore]`d and is
+/// under no `cfg` that may leave it out. FAILS, naming the row and the
+/// citation, on a test that was deleted, renamed, is not a `#[test]`, is
+/// ignored or may be configured out, on a `Covered` or `Partial` row that
+/// cites no test, and on a `Partial` row that names no missing clause.
 #[test]
 fn every_covered_row_names_a_real_test() {
     let problems = citation_problems(CURATED, &SourceTree::read(Path::new(CRATE_DIR)));
@@ -4162,6 +4230,24 @@ fn find_test_in_source_rejects_an_ignored_test() {
                 "{source}"
             );
         }
+    }
+}
+
+/// An attribute counts wherever it sits above the fn: over a comment line, and
+/// beside a trailing comment that ends in `;`.
+#[test]
+fn find_test_in_source_reads_attributes_past_comments() {
+    for above in [
+        "#[ignore]\n    // Why;\n    #[test]",
+        "#[ignore] // why;\n    #[test]",
+        "#[ignore = \"see https://example.org\"]\n    #[test] // why;",
+    ] {
+        let source = format!("mod tests {{\n    {above}\n    fn name() {{}}\n}}\n");
+        assert_eq!(
+            find_test_in_source(&source, &["tests"], "name"),
+            Err(CitationProblem::Ignored),
+            "{source}"
+        );
     }
 }
 
@@ -4512,6 +4598,169 @@ fn a_path_attribute_inside_an_inline_module_is_refused() {
             "{attribute}"
         );
     }
+}
+
+/// The attributes the `cfg` self-tests put on an item, without the `#[` and
+/// the `]`: those that do not stop a citation, and those that do.
+const PASSING: &[&str] = &[
+    "cfg(test)",
+    "cfg(any(test, feature = \"test-support\"))",
+    "allow(dead_code)",
+];
+const REFUSED: &[&str] = &[
+    "cfg(any())",
+    "cfg(unix)",
+    "cfg(not(test))",
+    "cfg(all(test, unix))",
+    "cfg(feature = \"test-support\")",
+    "cfg_attr(unix, cfg(any()))",
+    "cfg_attr(unix, ignore)",
+];
+
+/// The problem of `item` under `attribute`.
+fn conditional(item: &str, attribute: &str) -> CitationProblem {
+    CitationProblem::Conditional {
+        item: item.to_string(),
+        attribute: attribute.to_string(),
+    }
+}
+
+/// A `cfg` on a `mod` line, of a module in its own file, inline or at the top
+/// level, is accepted only when a unit test build always meets it.
+#[test]
+fn a_cfg_on_a_mod_line_is_judged() {
+    const NAME: &str = "#[test]\nfn name() {}\n";
+    let answers = |attribute: &str| {
+        let out_of_line = format!("#[{attribute}]\nmod b;\n");
+        let nested = format!("mod a {{\n    #[{attribute}]\n    mod b;\n}}\n");
+        let inline = format!("#[{attribute}]\nmod b {{\n    #[test]\n    fn name() {{}}\n}}\n");
+        [
+            resolved(
+                &[("src/m.rs", &out_of_line), ("src/m/b.rs", NAME)],
+                "m::b::name",
+            ),
+            resolved(
+                &[("src/m.rs", &nested), ("src/m/a/b.rs", NAME)],
+                "m::a::b::name",
+            ),
+            resolved(&[("src/m.rs", &inline)], "m::b::name"),
+            resolved(
+                &[("src/lib.rs", &out_of_line), ("src/b.rs", NAME)],
+                "b::name",
+            ),
+        ]
+    };
+    for attribute in PASSING {
+        for answer in answers(attribute) {
+            assert!(answer.is_ok(), "{attribute}: {answer:?}");
+        }
+    }
+    for attribute in REFUSED {
+        for answer in answers(attribute) {
+            assert_eq!(answer, Err(conditional("`mod b`", attribute)));
+        }
+    }
+    // Of two declarations the first counts, so its `cfg` is the one judged.
+    let two = "#[cfg(unix)]\nmod b;\n#[cfg(not(unix))]\n#[path = \"c.rs\"]\nmod b;\n";
+    assert_eq!(
+        resolved(
+            &[("src/m.rs", two), ("src/m/b.rs", NAME), ("src/c.rs", NAME)],
+            "m::b::name"
+        ),
+        Err(conditional("`mod b`", "cfg(unix)"))
+    );
+}
+
+/// So is an inner attribute of a module: of a file on the way to the test, the
+/// last one or not, and of an inline module.
+#[test]
+fn an_inner_cfg_of_a_module_is_judged() {
+    const NAME: &str = "#[test]\nfn name() {}\n";
+    let answers = |attribute: &str| {
+        let last = format!("//! Docs.\n\n#![{attribute}]\n\n{NAME}");
+        let between = format!("//! Docs.\n#![{attribute}] // why;\n\nmod c;\n");
+        let inline =
+            format!("mod b {{\n    #![{attribute}]\n\n    #[test]\n    fn name() {{}}\n}}\n");
+        [
+            (
+                "src/m/b.rs",
+                resolved(
+                    &[("src/m.rs", "mod b;\n"), ("src/m/b.rs", &last)],
+                    "m::b::name",
+                ),
+            ),
+            (
+                "src/m/b.rs",
+                resolved(
+                    &[
+                        ("src/m.rs", "mod b;\n"),
+                        ("src/m/b.rs", &between),
+                        ("src/m/b/c.rs", NAME),
+                    ],
+                    "m::b::c::name",
+                ),
+            ),
+            (
+                "src/m.rs",
+                resolved(
+                    &[("src/lib.rs", "mod m;\n"), ("src/m.rs", &last)],
+                    "m::name",
+                ),
+            ),
+            ("`mod b`", resolved(&[("src/m.rs", &inline)], "m::b::name")),
+        ]
+    };
+    for attribute in PASSING {
+        for (_, answer) in answers(attribute) {
+            assert!(answer.is_ok(), "{attribute}: {answer:?}");
+        }
+    }
+    for attribute in REFUSED {
+        for (item, answer) in answers(attribute) {
+            assert_eq!(answer, Err(conditional(item, attribute)));
+        }
+    }
+}
+
+/// And so is a `cfg` on the test, wherever it sits among its attributes. The
+/// `cfg` of the item before it does not count.
+#[test]
+fn a_cfg_on_the_test_is_judged() {
+    let answers = |attribute: &str| {
+        [
+            format!("#[{attribute}]\n#[test]\nfn name() {{}}\n"),
+            format!("#[test]\n#[{attribute}]\nfn name() {{}}\n"),
+            format!("#[{attribute}] // why;\n#[test]\nfn name() {{}}\n"),
+            format!("#[{attribute}]\n// Why;\n#[test]\nfn name() {{}}\n"),
+        ]
+        .map(|text| resolved(&[("src/m.rs", &text)], "m::name"))
+    };
+    for attribute in PASSING {
+        for answer in answers(attribute) {
+            assert!(answer.is_ok(), "{attribute}: {answer:?}");
+        }
+    }
+    for attribute in REFUSED {
+        for answer in answers(attribute) {
+            assert_eq!(answer, Err(conditional("the fn", attribute)));
+        }
+    }
+    let spanning = "#[cfg(any(\n    unix,\n    windows\n))]\n#[test]\nfn name() {}\n";
+    assert_eq!(
+        resolved(&[("src/m.rs", spanning)], "m::name"),
+        Err(conditional("the fn", "cfg(any(unix,windows))"))
+    );
+    let neighbour = "#[cfg(unix)]\nfn other() {}\n#[test]\nfn name() {}\n";
+    assert_eq!(
+        resolved(&[("src/m.rs", neighbour)], "m::name"),
+        at("src/m.rs", 3)
+    );
+
+    let message = conditional("`mod b`", "cfg(unix)").to_string();
+    assert!(
+        message.contains("`mod b` is under `cfg(unix)`") && message.contains("`cfg(test)`"),
+        "{message}"
+    );
 }
 
 /// Against the real crate source: an unknown top-level module is not

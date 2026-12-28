@@ -5,7 +5,7 @@ Usage: python3 -I -B test_mutate.py TREE
 TREE is a did-btcr2-rust tree (the real one or a copy); it is only read. Checks that
 mutate.py locates cited tests, in inline modules and in module files, and classifies panics
 as the conformance guard does, that every test the catalogs cite resolves in TREE, that
-its HELPERS equal TOKEN_HELPERS in TREE/tests/conformance.rs, that --check reports a
+its HELPERS and TEST_CFGS equal TOKEN_HELPERS and TEST_CFGS in TREE/tests/conformance.rs, that --check reports a
 broken catalog, that the run refuses the real tree's target dir and a copy that is the
 real tree, lies inside it or contains it, that report.py --cited counts red per row, and
 that render_md.py renders the records mutate.py writes. Temporary files go to the system temp dir.
@@ -130,6 +130,13 @@ token_helpers = re.findall(r'"([^"]+)"', m.group(1))
 check(token_helpers == mu.HELPERS,
       f"mutate.py HELPERS {mu.HELPERS} differ from tests/conformance.rs TOKEN_HELPERS {token_helpers}")
 
+# TEST_CFGS must be the guard's, or the two would resolve different citations.
+m = re.search(r"const TEST_CFGS: &\[&str\] = &\[(.*?)\];", conformance, re.S)
+check(m is not None, "tests/conformance.rs has no `const TEST_CFGS: &[&str] = &[...];`")
+test_cfgs = [raw or plain for raw, plain in re.findall(r'r#"(.*?)"#|"([^"]+)"', m.group(1))]
+check(test_cfgs == mu.TEST_CFGS,
+      f"mutate.py TEST_CFGS {mu.TEST_CFGS} differ from tests/conformance.rs TEST_CFGS {test_cfgs}")
+
 tmp = tempfile.mkdtemp()
 try:
     # Module files are followed by the guard's rule, on the tree shapes its self-tests use.
@@ -194,6 +201,52 @@ try:
         ("m::b::name", None),
     ]:
         check(mu.locate(c) == expected, f"locate({c}) is {mu.locate(c)}, not {expected}")
+    # A cfg on the way to the test, in each place the guard judges: the mod line of a module
+    # in its own file, at the top level and below, that of an inline module, an inner
+    # attribute of a followed file and of an inline module, and the test itself.
+    def cfg_tree(attribute):
+        outer, inner = f"#[{attribute}]\n", f"#![{attribute}]\n"
+        return {
+            "src/lib.rs": "mod m;\nmod inner_top;\n" + outer + "mod top;\n",
+            "src/top.rs": TEST,
+            "src/inner_top.rs": "//! Docs.\n" + inner + "\n" + TEST,
+            "src/m.rs": outer + "mod file;\nmod inner_file;\nmod between;\n"
+                        + outer + "mod inline {\n    #[test]\n    fn name() {}\n}\n"
+                        + "mod inner_inline {\n    " + inner + "\n    #[test]\n    fn name() {}\n}\n"
+                        + outer + "#[test]\nfn first() {}\n#[test]\n" + outer + "fn last() {}\n"
+                        + f"#[{attribute}] // why;\n// Why;\n#[test]\nfn commented() {{}}\n",
+            "src/m/file.rs": TEST,
+            "src/m/inner_file.rs": "//! Docs.\n\n" + inner + "\n" + TEST,
+            "src/m/between.rs": inner + "mod kid;\n",
+            "src/m/between/kid.rs": TEST,
+        }
+
+    judged = ["top::name", "inner_top::name", "m::file::name", "m::inner_file::name",
+              "m::between::kid::name", "m::inline::name", "m::inner_inline::name", "m::first",
+              "m::last", "m::commented"]
+    for n, (attribute, passes) in enumerate([
+        ("cfg(test)", True),
+        ('cfg(any(test, feature = "test-support"))', True),
+        ("allow(dead_code)", True),
+        ("cfg(any())", False),
+        ("cfg(unix)", False),
+        ("cfg(not(test))", False),
+        ("cfg(all(test, unix))", False),
+        ('cfg(feature = "test-support")', False),
+        ("cfg_attr(unix, cfg(any()))", False),
+        ("cfg_attr(unix, ignore)", False),
+    ]):
+        mu.COPY = os.path.join(tmp, f"cfg-{n}")
+        for name, text in cfg_tree(attribute).items():
+            path = os.path.join(mu.COPY, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+        for c in judged:
+            check((mu.locate(c) is not None) == passes,
+                  f"locate({c}) under {attribute} is {mu.locate(c)}")
+    mu.COPY = modules
+
     # rustc reports a module reached through #[path] by the unnormalized path.
     raw = "src/m/../../tests/vectors/d.rs"
     for file in (raw, os.path.join(modules, raw)):

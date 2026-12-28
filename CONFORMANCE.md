@@ -357,8 +357,10 @@ This matrix detects NEW or drifted spec MUST/SHALL rows: the INDEX cross-check g
 (`index_guard`) fails CI on any unaccounted row, and `curated_len_matches_parsed_must_rows`
 fails on a row-count drift. `every_covered_row_names_a_real_test` reads the library source and
 fails on any test a Covered or Partial row cites that names no `#[test] fn` at that module
-path, or one that is `#[ignore]`d, so a deleted, renamed or ignored test fails the matrix
-itself; it also fails on a Partial row that cites no test or names no missing clause. Its limit:
+path, or one that is `#[ignore]`d or that a `cfg` may leave out (on the test, a module or a
+module file; `cfg(test)` and `cfg(any(test, feature = "test-support"))` are accepted), so a
+deleted, renamed, ignored or configured-out test fails the matrix itself; it also fails on a
+Partial row that cites no test or names no missing clause. Its limit:
 citations must be library unit tests (`<module>::…::<fn>`), in modules that are inline or in
 their own files (`#[path]` followed); any other form fails the check rather than passing it.
 A Covered or Partial row that declares a rejection must cite tests whose bodies name the error

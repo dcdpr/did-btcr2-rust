@@ -35,6 +35,8 @@ import json, os, re, signal, subprocess, sys
 TIMEOUT = 900
 HELPERS = ["document::tests::invalid_did_update_detail", "resolver::tests::assert_invalid_did_update"]
 FN_HEADER = re.compile(r"^( *)(?:pub(?:\((?:crate|super)\))? )?(?:const )?(?:async )?fn ([A-Za-z0-9_]+)[(<]")
+# The conditions a cited test may be compiled under; TEST_CFGS in tests/conformance.rs.
+TEST_CFGS = ["cfg(test)", 'cfg(any(test, feature = "test-support"))']
 COPY = ORIG = ENV = None
 
 
@@ -94,20 +96,49 @@ def fn_span(lines, start, indent):
     return None
 
 
-def path_attribute(above):
-    """(followed, value) of the #[path = "..."] on the item just below the lines above, by the
-    guard's rule: the attributes are the lines directly above it, comment lines skipped, up
-    to a blank line or a line ending in '}', '{' or ';'. value is None without one. followed
-    is False for a path in a cfg_attr and for a value that is absolute, empty or escaped."""
+def without_comment(line):
+    """line stripped, without a // comment. A // after an odd number of '"' is in a string."""
+    for m in re.finditer("//", line):
+        if line.count('"', 0, m.start()) % 2 == 0:
+            return line[:m.start()].strip()
+    return line.strip()
+
+
+def attributes_above(above):
+    """The outer attributes of the item just below the lines above, each without its "#[" and
+    with its lines joined, by the guard's rule: the lines directly above the item, // comments
+    dropped, up to a blank line or a line ending in '}', '{' or ';'."""
     attributes = []
     for line in reversed(above):
-        line = line.strip()
-        if line.startswith("//"):
-            continue
-        if not line or line.endswith(("}", "{", ";")):
+        code = without_comment(line)
+        if not line.strip() or code.endswith(("}", "{", ";")):
             break
-        attributes.insert(0, line)
-    for attribute in "".join(attributes).split("#[")[1:]:
+        attributes.insert(0, code)
+    return "".join(attributes).split("#[")[1:]
+
+
+def may_be_left_out(attributes):
+    """Whether one of the attributes is a cfg not in TEST_CFGS, or a cfg_attr, so that the item
+    under them may not be compiled."""
+    def bare(s):
+        return "".join(s.split())
+    accepted = [bare(cfg) for cfg in TEST_CFGS]
+    return any(a.strip().startswith("cfg") and bare(a).removesuffix("]") not in accepted
+               for a in attributes)
+
+
+def inner_attributes(lines, lo, hi, indent):
+    """The inner attributes of the module whose body is lines[lo:hi], each without its "#![":
+    rustfmt puts each on a line of its own at the indent of the items."""
+    items = (item_at(line, indent) for line in lines[lo:hi])
+    return [without_comment(item[3:]) for item in items if item and item.startswith("#![")]
+
+
+def path_attribute(attributes):
+    """(followed, value) of the #[path = "..."] among attributes, by the guard's rule. value is
+    None without one. followed is False for a path in a cfg_attr and for a value that is
+    absolute, empty or escaped."""
+    for attribute in attributes:
         if attribute.startswith("cfg_attr") and "path" in attribute:
             return False, None
         if re.match(r"path\s*=", attribute):
@@ -119,15 +150,22 @@ def path_attribute(above):
 def find_module(lines, lo, hi, indent, m):
     """How the first `mod m {` or `mod m;` at indent in lines[lo:hi] declares m: ("inline",
     (first body line, closing line)), ("file", its #[path] or None), or None when there is
-    none, its body never closes, or it carries a path the guard refuses."""
+    none, its body never closes, it carries a path the guard refuses, or its attributes,
+    outer or inner, may leave it out."""
     for i in range(lo, hi):
         item = item_at(lines[i], indent)
-        if item == f"mod {m} {{":
-            end = next((j for j in range(i + 1, hi) if lines[j] == " " * indent + "}"), None)
-            return None if end is None else ("inline", (i + 1, end))
+        if item not in (f"mod {m} {{", f"mod {m};"):
+            continue
+        attributes = attributes_above(lines[lo:i])
+        if may_be_left_out(attributes):
+            return None
         if item == f"mod {m};":
-            followed, path = path_attribute(lines[lo:i])
+            followed, path = path_attribute(attributes)
             return ("file", path) if followed and (path is None or indent == 0) else None
+        end = next((j for j in range(i + 1, hi) if lines[j] == " " * indent + "}"), None)
+        if end is None or may_be_left_out(inner_attributes(lines, i + 1, end, indent + 4)):
+            return None
+        return "inline", (i + 1, end)
     return None
 
 
@@ -139,12 +177,18 @@ def first_file(candidates):
 
 def module_file(m, path, declaring, children):
     """(file, directory of its child modules) of `mod m;` declared in the file declaring,
-    whose child modules are in children; None when the file does not exist."""
+    whose child modules are in children; None when the file does not exist or an inner
+    attribute of it may leave it out."""
     if path is not None:
         rel = first_file([os.path.normpath(os.path.join(os.path.dirname(declaring), path))])
-        return rel and (rel, os.path.dirname(rel))
-    rel = first_file([f"{children}/{m}.rs", f"{children}/{m}/mod.rs"])
-    return rel and (rel, f"{children}/{m}")
+        children = rel and os.path.dirname(rel)
+    else:
+        rel = first_file([f"{children}/{m}.rs", f"{children}/{m}/mod.rs"])
+        children = f"{children}/{m}"
+    if rel is None:
+        return None
+    lines = source_lines(rel)
+    return None if may_be_left_out(inner_attributes(lines, 0, len(lines), 0)) else (rel, children)
 
 
 def top_module(top):
@@ -168,7 +212,8 @@ def locate(citation):
     modules. That is the file's own directory for a mod.rs, for lib.rs and for a file reached
     through #[path], and <dir>/<stem> otherwise, plus the name of each inline module around
     the declaration. A missing file, and a #[path] inside an inline module or in a cfg_attr,
-    do not resolve."""
+    do not resolve. Neither does a test when it, a module or a module file on the way to it is
+    under a cfg not in TEST_CFGS, or under a cfg_attr."""
     parts = citation.split("::")
     top, mods, name = parts[0], parts[1:-1], parts[-1]
     found = top_module(top)
@@ -191,6 +236,8 @@ def locate(citation):
     for i in range(lo, hi):
         item = item_at(lines[i], indent)
         if item is not None and item.startswith(f"fn {name}("):
+            if may_be_left_out(attributes_above(lines[lo:i])):
+                return None
             span = fn_span(lines, i, indent)
             return (rel, span) if span else None
     return None

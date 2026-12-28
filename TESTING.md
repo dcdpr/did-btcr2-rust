@@ -68,7 +68,7 @@ a vector under `minted/` it checks against its committed chain fixture
 
 | Crate | Tests |
 |---|---|
-| `did-btcr2` | 1065 lib + 43 conformance + 51 doctests |
+| `did-btcr2` | 1065 lib + 47 conformance + 51 doctests |
 | `did-btcr2-client` | 198 + 10 cas-resolve + 1 e2e + 7 esplora-http + 13 gateway-http |
 | `did-btcr2-cli` | 126 + 2 broken-pipe + 13 cas-resolve + 4 cas-write + 2 version-and-help |
 | `chain-capture` | 408 + 18 gateway-credentials |
@@ -914,8 +914,8 @@ not generated for a config with no `deactivated` entry.
 ## 11. Mutation evidence (`tools/conformance-mutations/`)
 
 `tests/conformance.rs` checks that every citation of `CONFORMANCE.md` exists,
-runs and names the error a rejection raises; it cannot check that a cited test
-would notice its requirement being broken. The kit in
+is compiled, runs and names the error a rejection raises; it cannot check that
+a cited test would notice its requirement being broken. The kit in
 [tools/conformance-mutations/](./tools/conformance-mutations/README.md) does:
 its catalogs (`spec-<group>.json`) hold, for every Covered and Partial row,
 source edits that break the requirement, and `mutate.py` applies each to a

@@ -106,6 +106,9 @@ A cited test is found by the rule `tests/conformance.rs` resolves a citation wit
   `<dir>/<stem>` otherwise, plus the name of each inline module around the declaration;
 - only files under `src/` and `tests/vectors/` count. A missing file, and a `#[path]` inside an inline
   module or in a `cfg_attr`, do not resolve;
+- the test, and each module and module file on the way to it, may be under `cfg(test)` or
+  `cfg(any(test, feature = "test-support"))`. Under any other `cfg`, or a `cfg_attr`, the test may not
+  be compiled, so it does not resolve;
 - a fn body ends at the first later line equal to its indent plus `}`.
 
 A panic's file is normalized before it is compared, since a module reached through `#[path]` reports
@@ -116,7 +119,8 @@ binary dies with cargo) and the record says `"timeout": true`. Each record is ap
 file as one JSON line.
 
 `HELPERS` in `mutate.py` must equal `TOKEN_HELPERS` in `tests/conformance.rs`, or a red located in a
-helper is called collateral. `test_mutate.py` checks that the two lists are equal.
+helper is called collateral, and `TEST_CFGS` the constant of that name, or the two resolve different
+citations. `test_mutate.py` checks that the lists are equal.
 
 ## Catalog format
 
