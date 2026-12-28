@@ -1,14 +1,28 @@
 //! The document's tests, by topic, and the helpers the topics share.
 
+use super::did_url::remove_dot_segments;
+use super::genesis::{genesis_not_supplied, replace_text};
 use super::resolution::{SmtProofEntry, build_update_lookup_table};
+use super::signed_update::{apply_patch_bounded, assemble_signed_update, decode_invoking_multikey};
 use super::*;
 use crate::aggregate::{CasAnnouncement, CasUpdatesEntry};
-use crate::key::SecretKey;
+use crate::cryptosuite::CryptoSuite;
+use crate::error::ErrorCode;
+use crate::identifier::{DidVersion, IdType, Network, Sha256Hash};
+use crate::key::{PublicKeyExt as _, SecretKey};
 use crate::smt::SmtProof;
 use crate::test_vectors::read_vendor_copy;
-use crate::update::{AnnouncedUpdate, UPDATE_CONTEXT, UpdateEntry};
+use crate::update::{AnnouncedUpdate, UPDATE_CONTEXT, UnsecuredUpdate, Update, UpdateEntry};
+use crate::verification::{EmbeddedVerificationMethod, VerificationMethodId};
+use crate::zcap::derive_root_capability;
+use crate::zcap::proof::{CryptoSuiteName, ProofInner, ProofPurpose, ProofType};
+use chrono::{DateTime, Utc};
+use esploda::bitcoin::Address;
+use json_patch::Patch;
 use secp256k1::Secp256k1;
+use serde_json::json;
 use std::collections::HashMap;
+use std::num::NonZeroU64;
 
 mod beacons;
 mod causes_and_numbers;
