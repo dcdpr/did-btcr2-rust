@@ -1,3 +1,6 @@
+//! What counts as a Beacon Signal: confirmed, spending from the beacon, and with
+//! a last output of the announced form.
+
 use super::*;
 
 /// The in-crate transactions fixture, shared by the two unconfirmed-tx tests.

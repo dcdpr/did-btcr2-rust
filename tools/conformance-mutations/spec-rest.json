@@ -11,10 +11,10 @@
    }
   ],
   "tests": [
-   "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-   "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
-   "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
-   "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data"
+   "resolver::tests::versions::unknown_signal_hash_raises_missing_update_data",
+   "resolver::tests::rotation::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+   "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+   "resolver::tests::beacon_scan::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data"
   ]
  },
  {
@@ -29,10 +29,10 @@
    }
   ],
   "tests": [
-   "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-   "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
-   "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
-   "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data"
+   "resolver::tests::versions::unknown_signal_hash_raises_missing_update_data",
+   "resolver::tests::rotation::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+   "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+   "resolver::tests::beacon_scan::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data"
   ]
  },
  {
@@ -47,10 +47,10 @@
    }
   ],
   "tests": [
-   "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-   "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
-   "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
-   "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data"
+   "resolver::tests::versions::unknown_signal_hash_raises_missing_update_data",
+   "resolver::tests::rotation::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+   "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+   "resolver::tests::beacon_scan::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data"
   ]
  },
  {
@@ -65,9 +65,9 @@
    }
   ],
   "tests": [
-   "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-   "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
-   "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data"
+   "resolver::tests::versions::unknown_signal_hash_raises_missing_update_data",
+   "resolver::tests::beacon_scan::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+   "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data"
   ]
  },
  {
@@ -82,9 +82,9 @@
    }
   ],
   "tests": [
-   "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-   "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
-   "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data"
+   "resolver::tests::versions::unknown_signal_hash_raises_missing_update_data",
+   "resolver::tests::beacon_scan::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+   "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data"
   ]
  },
  {
@@ -99,8 +99,8 @@
    }
   ],
   "tests": [
-   "resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash",
-   "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
+   "resolver::tests::options::sidecar_lookup_table_keyed_by_jcs_hash",
+   "resolver::tests::signals::pending_announcement_resolves_to_the_confirmed_version",
    "document::tests::resolve_external_rejects_a_genesis_document_the_did_did_not_commit_to"
   ]
  },
@@ -116,8 +116,8 @@
    }
   ],
   "tests": [
-   "resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash",
-   "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
+   "resolver::tests::options::sidecar_lookup_table_keyed_by_jcs_hash",
+   "resolver::tests::signals::pending_announcement_resolves_to_the_confirmed_version",
    "document::tests::resolve_external_rejects_a_genesis_document_the_did_did_not_commit_to"
   ]
  },
@@ -133,8 +133,8 @@
    }
   ],
   "tests": [
-   "resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash",
-   "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
+   "resolver::tests::options::sidecar_lookup_table_keyed_by_jcs_hash",
+   "resolver::tests::signals::pending_announcement_resolves_to_the_confirmed_version",
    "document::tests::resolve_external_rejects_a_genesis_document_the_did_did_not_commit_to"
   ]
  },
@@ -371,12 +371,12 @@
    }
   ],
   "tests": [
-   "resolver::tests::signal_below_min_conf_is_skipped_and_at_min_conf_applies",
-   "resolver::tests::min_conf_one_applies_a_one_confirmation_signal",
-   "resolver::tests::unconfirmed_needed_signal_is_skipped",
-   "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
-   "resolver::tests::a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one",
-   "resolver::tests::an_unconfirmed_signal_at_the_tip_is_not_processed_at_min_conf_one"
+   "resolver::tests::confirmations::signal_below_min_conf_is_skipped_and_at_min_conf_applies",
+   "resolver::tests::confirmations::min_conf_one_applies_a_one_confirmation_signal",
+   "resolver::tests::signals::unconfirmed_needed_signal_is_skipped",
+   "resolver::tests::signals::pending_announcement_resolves_to_the_confirmed_version",
+   "resolver::tests::options::a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one",
+   "resolver::tests::confirmations::an_unconfirmed_signal_at_the_tip_is_not_processed_at_min_conf_one"
   ]
  },
  {
@@ -391,12 +391,12 @@
    }
   ],
   "tests": [
-   "resolver::tests::signal_below_min_conf_is_skipped_and_at_min_conf_applies",
-   "resolver::tests::min_conf_one_applies_a_one_confirmation_signal",
-   "resolver::tests::unconfirmed_needed_signal_is_skipped",
-   "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
-   "resolver::tests::a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one",
-   "resolver::tests::an_unconfirmed_signal_at_the_tip_is_not_processed_at_min_conf_one"
+   "resolver::tests::confirmations::signal_below_min_conf_is_skipped_and_at_min_conf_applies",
+   "resolver::tests::confirmations::min_conf_one_applies_a_one_confirmation_signal",
+   "resolver::tests::signals::unconfirmed_needed_signal_is_skipped",
+   "resolver::tests::signals::pending_announcement_resolves_to_the_confirmed_version",
+   "resolver::tests::options::a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one",
+   "resolver::tests::confirmations::an_unconfirmed_signal_at_the_tip_is_not_processed_at_min_conf_one"
   ]
  },
  {
@@ -411,12 +411,12 @@
    }
   ],
   "tests": [
-   "resolver::tests::signal_below_min_conf_is_skipped_and_at_min_conf_applies",
-   "resolver::tests::min_conf_one_applies_a_one_confirmation_signal",
-   "resolver::tests::unconfirmed_needed_signal_is_skipped",
-   "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
-   "resolver::tests::a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one",
-   "resolver::tests::an_unconfirmed_signal_at_the_tip_is_not_processed_at_min_conf_one"
+   "resolver::tests::confirmations::signal_below_min_conf_is_skipped_and_at_min_conf_applies",
+   "resolver::tests::confirmations::min_conf_one_applies_a_one_confirmation_signal",
+   "resolver::tests::signals::unconfirmed_needed_signal_is_skipped",
+   "resolver::tests::signals::pending_announcement_resolves_to_the_confirmed_version",
+   "resolver::tests::options::a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one",
+   "resolver::tests::confirmations::an_unconfirmed_signal_at_the_tip_is_not_processed_at_min_conf_one"
   ]
  },
  {
@@ -431,8 +431,8 @@
    }
   ],
   "tests": [
-   "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
-   "resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash"
+   "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+   "resolver::tests::options::sidecar_lookup_table_keyed_by_jcs_hash"
   ]
  },
  {
@@ -447,8 +447,8 @@
    }
   ],
   "tests": [
-   "resolver::tests::version_time_after_a_skipped_version_is_late_publishing",
-   "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation"
+   "resolver::tests::versions::version_time_after_a_skipped_version_is_late_publishing",
+   "resolver::tests::rotation::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation"
   ]
  },
  {
@@ -754,9 +754,9 @@
    }
   ],
   "tests": [
-   "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-   "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
-   "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data"
+   "resolver::tests::versions::unknown_signal_hash_raises_missing_update_data",
+   "resolver::tests::beacon_scan::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+   "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data"
   ]
  },
  {
@@ -771,9 +771,9 @@
    }
   ],
   "tests": [
-   "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-   "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
-   "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data"
+   "resolver::tests::versions::unknown_signal_hash_raises_missing_update_data",
+   "resolver::tests::beacon_scan::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+   "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data"
   ]
  },
  {
@@ -789,9 +789,9 @@
   ],
   "tests": [
    "update::tests::confirm_duplicate_in_range_mismatch_is_late_publishing",
-   "resolver::tests::minted_fork_raises_late_publishing",
-   "resolver::tests::a_conflicting_announcement_at_the_introducing_height_is_late_publishing",
-   "resolver::tests::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing"
+   "resolver::tests::minted::minted_fork_raises_late_publishing",
+   "resolver::tests::rotation::a_conflicting_announcement_at_the_introducing_height_is_late_publishing",
+   "resolver::tests::deactivation::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing"
   ]
  },
  {

@@ -1,3 +1,5 @@
+//! Replays of the minted chains: updates across rotating beacons, and a fork.
+
 use super::*;
 
 /// The minted multi-update chain, replayed from the snapshot taken of the

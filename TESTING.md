@@ -695,7 +695,7 @@ Two files sit at `fixtures/` directly.
 
 | Fixture | Read by | How |
 |---|---|---|
-| `singleton-beacon-signal-txs.json` | `src/resolver.rs`, as `UNCONFIRMED_FIXTURE` | `include_str!` |
+| `singleton-beacon-signal-txs.json` | `src/resolver/tests/signals.rs`, as `UNCONFIRMED_FIXTURE` | `include_str!` |
 | `initialDidDoc-missing-verificationMethod-id.json` | `src/document.rs`, in `test_document_validation_missing_elements` | runtime `InitialDocument::from_file`, so a missing file fails the test rather than the build |
 
 The first is a compile-time input like the spec-form set. The second is the
@@ -763,7 +763,7 @@ result with the committed one. To re-create a store, follow Part 0 of
 
 ## 8. The replay harness
 
-Lives in `tests/vectors/chain_fixtures.rs` and the test module of `src/resolver.rs`.
+Lives in `tests/vectors/chain_fixtures.rs` and `src/resolver/tests.rs`.
 
 - **Fixtures are validated on every read.** `read_chain_fixture` calls
   `assert_signals_consistent` on each load, re-deriving every signal from the
@@ -808,13 +808,13 @@ Tests worth grepping for:
 | `op_vectors_every_row_is_driven_or_skipped_with_reason` | every row is accounted for, and prints the ledger |
 | `a_live_skip_override_keeps_every_driver_green` | a hand-written `SKIP_OVERRIDES` entry does not break the drivers |
 | `ledger_summary_never_mentions_a_minted_scenario` | minted scenarios stay out of the upstream ledger |
-| `capture_pump_*` (`src/resolver.rs`) | replay routing and its fail-loud behaviour |
-| `interleaved_history_across_a_rotated_in_beacon_resolves` (`src/resolver.rs`) | a beacon an applied update introduces is scanned before the next tuple is processed |
-| `an_smt_beacon_is_requested_like_a_singleton_beacon` (`src/resolver.rs`) | an SMT beacon address is requested like a Singleton one, not refused as `UNSUPPORTED_BEACON` |
-| `an_smt_proof_*`, `an_smt_signal_*` (`src/resolver.rs`) | Process SMT Beacon: proof lookup, verification and what a proof announces, alone and end to end |
+| `capture_pump_*` (`src/resolver/tests/capture_pump.rs`) | replay routing and its fail-loud behaviour |
+| `interleaved_history_across_a_rotated_in_beacon_resolves` (`src/resolver/tests/rotation.rs`) | a beacon an applied update introduces is scanned before the next tuple is processed |
+| `an_smt_beacon_is_requested_like_a_singleton_beacon` (`src/resolver/tests/beacon_requests.rs`) | an SMT beacon address is requested like a Singleton one, not refused as `UNSUPPORTED_BEACON` |
+| `an_smt_proof_*`, `an_smt_signal_*` (`src/resolver/tests/smt_proofs.rs`, `src/resolver/tests/smt_walk.rs`) | Process SMT Beacon: proof lookup, verification and what a proof announces, alone and end to end |
 
-`src/resolver/tests.rs` holds 243 `#[test]` functions; the files under
-`tests/vectors/` hold 251.
+`src/resolver/tests.rs` and the files under `src/resolver/tests/` hold 243
+`#[test]` functions; the files under `tests/vectors/` hold 251.
 
 ## 9. When `test-suite/` is absent
 

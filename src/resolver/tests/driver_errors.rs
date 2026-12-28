@@ -1,3 +1,6 @@
+//! Errors of the caller, not of the DID: answers the resolver did not request,
+//! and its preconditions.
+
 use super::*;
 
 /// A history keyed by an address the round did not request is a driver

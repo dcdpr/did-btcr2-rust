@@ -251,7 +251,7 @@ skipped. No `signals.json`, no `update/`, no `resolve/NN/` cases.
 `vendor-19f8d424/` is not a corpus: it has no `sets/` tree, so no
 `discover_in` walk finds it, and no ledger counts it. It holds single files
 of the test-suite at `19f8d424`, at their test-suite paths, for the unit tests
-in `document.rs` and `resolver.rs` that need stable real documents (a resolved
+of `document` and `resolver` that need stable real documents (a resolved
 k1 document, an x1 genesis document, x1 resolve inputs carrying signed
 updates). Those tests read them through `read_vendor_copy`, which panics on an
 absent file instead of skipping, so they keep running after the submodule

@@ -1,3 +1,6 @@
+//! The replay of captured chains: routing a request to the recorded history of
+//! its address, and failing loudly where the capture has none.
+
 use super::*;
 
 /// The routing key is the address in the path.

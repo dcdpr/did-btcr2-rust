@@ -124,7 +124,7 @@
   "desc": "`SmtProof::verify` announces as the update hash the hash of the `updateId` text instead of its base64url-decoded bytes, which `smt_announced` takes (did-btcr2/src/operations/resolve.md:181, did-btcr2/src/algorithms.md:147): `hash(updateId text)`",
   "tests": [
    "smt::tests::a_verified_proof_announces_its_decoded_update_id_or_none",
-   "resolver::tests::an_smt_proof_with_an_update_id_announces_the_decoded_update_id"
+   "resolver::tests::smt_proofs::an_smt_proof_with_an_update_id_announces_the_decoded_update_id"
   ],
   "edits": [
    {
@@ -215,7 +215,7 @@
   "label": "smt-v",
   "desc": "`smt_announced` uses an SMT Proof without verifying it for the DID instead of raising INVALID_SIGNAL_DATA when verification fails (did-btcr2/src/operations/resolve.md:181): every candidate counts as verified",
   "tests": [
-   "resolver::tests::an_smt_proof_that_does_not_verify_is_invalid_signal_data",
+   "resolver::tests::smt_proofs::an_smt_proof_that_does_not_verify_is_invalid_signal_data",
    "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ],
   "edits": [
@@ -421,7 +421,7 @@
   "desc": "`SmtProof::from_json_value` accepts a padded or standard-alphabet `nonce` (did-btcr2/src/data-structures.md:306)",
   "tests": [
    "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-   "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
+   "resolver::tests::smt_proofs::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
   ],
   "edits": [
    {
@@ -452,7 +452,7 @@
   "desc": "`SmtProof::from_json_value` accepts non-zero pad bits in `nonce` (did-btcr2/src/data-structures.md:306)",
   "tests": [
    "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-   "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
+   "resolver::tests::smt_proofs::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
   ],
   "edits": [
    {
@@ -529,7 +529,7 @@
   "desc": "`SmtProof::from_json_value` accepts a padded or standard-alphabet `collapsed` (did-btcr2/src/data-structures.md:308)",
   "tests": [
    "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-   "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
+   "resolver::tests::smt_proofs::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
   ],
   "edits": [
    {
@@ -545,7 +545,7 @@
   "desc": "`SmtProof::from_json_value` accepts non-zero pad bits in `collapsed` (did-btcr2/src/data-structures.md:308)",
   "tests": [
    "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-   "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
+   "resolver::tests::smt_proofs::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
   ],
   "edits": [
    {
@@ -576,7 +576,7 @@
   "desc": "`SmtProof::from_json_value` accepts a padded or standard-alphabet `hashes` entry (did-btcr2/src/data-structures.md:303, :309)",
   "tests": [
    "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-   "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
+   "resolver::tests::smt_proofs::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
   ],
   "edits": [
    {
@@ -607,7 +607,7 @@
   "desc": "`SmtProof::from_json_value` accepts non-zero pad bits in a `hashes` entry (did-btcr2/src/data-structures.md:303, :309)",
   "tests": [
    "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-   "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
+   "resolver::tests::smt_proofs::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
   ],
   "edits": [
    {
@@ -623,7 +623,7 @@
   "desc": "`SmtProof::from_json_value` accepts a padded or standard-alphabet `id` (did-btcr2/src/data-structures.md:303)",
   "tests": [
    "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-   "resolver::tests::an_smt_proof_whose_id_does_not_decode_is_ignored"
+   "resolver::tests::smt_proofs::an_smt_proof_whose_id_does_not_decode_is_ignored"
   ],
   "edits": [
    {
@@ -639,7 +639,7 @@
   "desc": "`SmtProof::from_json_value` accepts a padded or standard-alphabet `updateId` (did-btcr2/src/data-structures.md:303)",
   "tests": [
    "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-   "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
+   "resolver::tests::smt_proofs::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
   ],
   "edits": [
    {
@@ -655,7 +655,7 @@
   "desc": "`SmtProof::from_json_value` accepts a padded or standard-alphabet `hashes` entry (did-btcr2/src/data-structures.md:303, :309)",
   "tests": [
    "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-   "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
+   "resolver::tests::smt_proofs::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
   ],
   "edits": [
    {
@@ -686,7 +686,7 @@
   "desc": "`SmtProof::from_json_value` accepts non-zero pad bits in `updateId` (did-btcr2/src/data-structures.md:303)",
   "tests": [
    "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-   "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
+   "resolver::tests::smt_proofs::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
   ],
   "edits": [
    {
@@ -702,7 +702,7 @@
   "desc": "`SmtProof::from_json_value` accepts non-zero pad bits in a `hashes` entry (did-btcr2/src/data-structures.md:303, :309)",
   "tests": [
    "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-   "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
+   "resolver::tests::smt_proofs::a_malformed_smt_proof_is_invalid_signal_data_when_signalled"
   ],
   "edits": [
    {
@@ -717,9 +717,9 @@
   "label": "smt-u",
   "desc": "`smt_announced` announces nothing for a root with no SMT Proof instead of raising MISSING_UPDATE_DATA (did-btcr2/src/operations/resolve.md:179): `return Ok(Announced::Nothing)`",
   "tests": [
-   "resolver::tests::an_smt_root_with_no_proof_is_missing_update_data",
-   "resolver::tests::a_proof_whose_id_is_not_32_bytes_never_matches_a_root",
-   "resolver::tests::an_smt_signal_with_no_proof_in_the_sidecar_is_missing_update_data_without_a_content_round",
+   "resolver::tests::smt_proofs::an_smt_root_with_no_proof_is_missing_update_data",
+   "resolver::tests::smt_proofs::a_proof_whose_id_is_not_32_bytes_never_matches_a_root",
+   "resolver::tests::smt_walk::an_smt_signal_with_no_proof_in_the_sidecar_is_missing_update_data_without_a_content_round",
    "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ],
   "edits": [
@@ -735,7 +735,7 @@
   "label": "smt-ae",
   "desc": "`first_content_round` asks the caller for the root of an SMT signal it cannot judge, as if its proof could be fetched, instead of raising MISSING_UPDATE_DATA with no request (did-btcr2/src/operations/resolve.md:179): the root joins the round",
   "tests": [
-   "resolver::tests::an_smt_signal_with_no_proof_in_the_sidecar_is_missing_update_data_without_a_content_round"
+   "resolver::tests::smt_walk::an_smt_signal_with_no_proof_in_the_sidecar_is_missing_update_data_without_a_content_round"
   ],
   "edits": [
    {
@@ -750,11 +750,11 @@
   "label": "smt-x",
   "desc": "`SmtProof::from_json_value` decodes `id` allowing non-zero pad bits, so a proof the spec ignores is kept under its root (did-btcr2/src/operations/resolve.md:82): a decoder that allows trailing bits",
   "tests": [
-   "resolver::tests::an_smt_root_whose_proofs_were_ignored_counts_them",
-   "resolver::tests::an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof",
+   "resolver::tests::smt_proofs::an_smt_root_whose_proofs_were_ignored_counts_them",
+   "resolver::tests::smt_walk::an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof",
    "document::tests::a_proof_whose_id_has_non_zero_pad_bits_is_ignored_and_kept",
    "smt::tests::a_pad_bit_id_is_reported_whatever_the_other_members_hold",
-   "resolver::tests::an_smt_proof_whose_id_does_not_decode_is_ignored"
+   "resolver::tests::smt_proofs::an_smt_proof_whose_id_does_not_decode_is_ignored"
   ],
   "edits": [
    {
@@ -770,8 +770,8 @@
   "desc": "`SmtProofEntry::from` keeps an SMT Proof whose `id` does not decode as a malformed proof under an empty `id` instead of ignoring it (did-btcr2/src/operations/resolve.md:82), so it is neither ignored nor counted (reachability)",
   "tests": [
    "document::tests::a_proof_whose_id_has_non_zero_pad_bits_is_ignored_and_kept",
-   "resolver::tests::an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof",
-   "resolver::tests::an_smt_proof_whose_id_does_not_decode_is_ignored"
+   "resolver::tests::smt_walk::an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof",
+   "resolver::tests::smt_proofs::an_smt_proof_whose_id_does_not_decode_is_ignored"
   ],
   "edits": [
    {
@@ -786,7 +786,7 @@
   "label": "smt-af",
   "desc": "`Resolver::with_options` drops the count of SMT Proofs ignored because their `id` does not decode, so MISSING_UPDATE_DATA no longer tells the caller which sidecar data went unused (did-btcr2/src/operations/resolve.md:64): the count is 0",
   "tests": [
-   "resolver::tests::an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof"
+   "resolver::tests::smt_walk::an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof"
   ],
   "edits": [
    {
@@ -816,9 +816,9 @@
   "label": "smt-ad",
   "desc": "`next_signals_requests` refuses an SMT beacon as UNSUPPORTED_BEACON at request build instead of requesting its address like a Singleton or CAS beacon (did-btcr2/src/operations/resolve.md:136-157, :179-181): a refusing SMT arm",
   "tests": [
-   "resolver::tests::an_smt_beacon_is_requested_like_a_singleton_beacon",
-   "resolver::tests::an_smt_signal_whose_proof_and_update_are_in_the_sidecar_resolves_without_content",
-   "resolver::tests::an_smt_beacon_an_update_adds_is_scanned_and_its_signal_applies",
+   "resolver::tests::beacon_requests::an_smt_beacon_is_requested_like_a_singleton_beacon",
+   "resolver::tests::smt_walk::an_smt_signal_whose_proof_and_update_are_in_the_sidecar_resolves_without_content",
+   "resolver::tests::smt_walk::an_smt_beacon_an_update_adds_is_scanned_and_its_signal_applies",
    "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ],
   "edits": [
@@ -834,7 +834,7 @@
   "label": "smt-ai",
   "desc": "`update_from_content` accepts an SMT-named update whose JSON Document Hash is not the hash the SMT Proof's updateId names (did-btcr2/src/operations/resolve.md:162-166)",
   "tests": [
-   "resolver::tests::an_answered_smt_named_update_not_in_jcs_form_is_invalid_did_update"
+   "resolver::tests::smt_walk::an_answered_smt_named_update_not_in_jcs_form_is_invalid_did_update"
   ],
   "edits": [
    {
@@ -849,7 +849,7 @@
   "label": "smt-aj",
   "desc": "`update_from_content` refuses an update whose JSON Document Hash matches, so an SMT-named update from content fails (reachability)",
   "tests": [
-   "resolver::tests::an_smt_signal_whose_update_is_only_in_content_takes_one_content_round"
+   "resolver::tests::smt_walk::an_smt_signal_whose_update_is_only_in_content_takes_one_content_round"
   ],
   "edits": [
    {
@@ -864,7 +864,7 @@
   "label": "smt-ak",
   "desc": "`SidecarData` keys the sidecar's updates by the unsigned update's hash, so an SMT-named sidecar update is not found (reachability)",
   "tests": [
-   "resolver::tests::an_smt_signal_whose_proof_and_update_are_in_the_sidecar_resolves_without_content"
+   "resolver::tests::smt_walk::an_smt_signal_whose_proof_and_update_are_in_the_sidecar_resolves_without_content"
   ],
   "edits": [
    {
@@ -895,8 +895,8 @@
   "label": "smt-y",
   "desc": "`smt_announced` judges only the first SMT Proof under the root instead of every proof keyed by its decoded `id` (did-btcr2/src/operations/resolve.md:64, :80): `candidates.iter().take(1)`",
   "tests": [
-   "resolver::tests::proofs_for_other_cohort_members_under_the_root_do_not_change_the_result",
-   "resolver::tests::smt_proofs_under_one_root_resolve_the_same_in_either_order"
+   "resolver::tests::smt_proofs::proofs_for_other_cohort_members_under_the_root_do_not_change_the_result",
+   "resolver::tests::smt_walk::smt_proofs_under_one_root_resolve_the_same_in_either_order"
   ],
   "edits": [
    {
@@ -911,8 +911,8 @@
   "label": "smt-z",
   "desc": "`smt_announced` judges only the last SMT Proof under the root instead of every proof keyed by its decoded `id` (did-btcr2/src/operations/resolve.md:64, :80): `candidates.iter().rev().take(1)`",
   "tests": [
-   "resolver::tests::proofs_for_other_cohort_members_under_the_root_do_not_change_the_result",
-   "resolver::tests::smt_proofs_under_one_root_resolve_the_same_in_either_order"
+   "resolver::tests::smt_proofs::proofs_for_other_cohort_members_under_the_root_do_not_change_the_result",
+   "resolver::tests::smt_walk::smt_proofs_under_one_root_resolve_the_same_in_either_order"
   ],
   "edits": [
    {
@@ -927,7 +927,7 @@
   "label": "smt-aa",
   "desc": "`smt_announced` takes the first verifying SMT Proof when verifying proofs under one root announce different updates, so the result depends on the order of `smtProofs` (did-btcr2/src/operations/resolve.md:80, :179): the disagreement refusal never fires",
   "tests": [
-   "resolver::tests::an_update_id_only_rewrite_beside_the_proof_is_invalid_signal_data_in_either_order"
+   "resolver::tests::smt_proofs::an_update_id_only_rewrite_beside_the_proof_is_invalid_signal_data_in_either_order"
   ],
   "edits": [
    {
@@ -942,8 +942,8 @@
   "label": "smt-ab",
   "desc": "`smt_announced` announces the root as an update for a verified SMT Proof without `updateId` instead of no update (did-btcr2/src/operations/resolve.md:181): `Announced::Update(smt_root)`",
   "tests": [
-   "resolver::tests::an_smt_proof_without_an_update_id_announces_no_update",
-   "resolver::tests::an_smt_proof_without_an_update_id_leaves_the_did_at_version_1"
+   "resolver::tests::smt_proofs::an_smt_proof_without_an_update_id_announces_no_update",
+   "resolver::tests::smt_walk::an_smt_proof_without_an_update_id_leaves_the_did_at_version_1"
   ],
   "edits": [
    {
@@ -958,8 +958,8 @@
   "label": "smt-ag",
   "desc": "`first_content_round` keeps collecting past an SMT signal the sidecar shows fails, though the walk raises its error there and processes nothing behind it (did-btcr2/src/operations/resolve.md:152-167, :179-181): `continue` instead of stopping",
   "tests": [
-   "resolver::tests::the_first_content_round_stops_at_an_smt_signal_the_sidecar_shows_fails",
-   "resolver::tests::a_failing_smt_signal_fetches_no_content_for_the_signals_behind_it"
+   "resolver::tests::smt_proofs::the_first_content_round_stops_at_an_smt_signal_the_sidecar_shows_fails",
+   "resolver::tests::smt_walk::a_failing_smt_signal_fetches_no_content_for_the_signals_behind_it"
   ],
   "edits": [
    {
@@ -974,8 +974,8 @@
   "label": "smt-ah",
   "desc": "`first_content_round` treats the update an SMT Proof names as held, leaving it for a second content round though the sidecar alone decides it (did-btcr2/src/operations/resolve.md:179-181): the arm that leaves an update to the second round takes SMT signals too",
   "tests": [
-   "resolver::tests::the_first_content_round_asks_for_an_update_an_smt_proof_names",
-   "resolver::tests::a_missing_singleton_update_and_an_smt_named_update_share_the_first_content_round"
+   "resolver::tests::smt_proofs::the_first_content_round_asks_for_an_update_an_smt_proof_names",
+   "resolver::tests::smt_walk::a_missing_singleton_update_and_an_smt_named_update_share_the_first_content_round"
   ],
   "edits": [
    {

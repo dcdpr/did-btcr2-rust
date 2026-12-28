@@ -274,7 +274,7 @@ blocks before writing the fixture.
 - Sidecar: `fixtures/chain/minted/clean-rotating-beacons.json`, its `.sidecar` member (three
   updates). `DEPLOY.md` §10 extracts it with one `jq` line; it is not committed twice.
 
-> **The key is a throwaway.** The DID is deactivated on chain; nothing further can be done with the key and nothing depends on it. The replay tests (`tests/vectors/chain_fixtures.rs` and the tests of `src/resolver.rs`) read this DID, its heights and block times from the fixture.
+> **The key is a throwaway.** The DID is deactivated on chain; nothing further can be done with the key and nothing depends on it. The replay tests (`tests/vectors/chain_fixtures.rs` and `src/resolver/tests/minted.rs`) read this DID, its heights and block times from the fixture.
 
 Resolves to (`DEPLOY.md` §10 row 4): `410` with `deactivated: true` and `versionId "4"` via
 `POST` with the sidecar. Without a sidecar (`GET`, or the CLI's `resolve` with no `--sidecar`) it

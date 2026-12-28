@@ -1,3 +1,6 @@
+//! Which beacon addresses a round requests: every beacon type alike, one address
+//! once, and one address under two types refused.
+
 use super::*;
 
 /// An SMT Beacon's signals are found as a Singleton Beacon's are, from the

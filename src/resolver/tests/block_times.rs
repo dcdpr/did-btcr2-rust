@@ -1,3 +1,6 @@
+//! Block times: when the resolver asks for a block's `mediantime`, and an
+//! update's `expires` judged against it.
+
 use super::*;
 
 /// Answer the first-round block request for the all-zero block with a

@@ -11,18 +11,18 @@
    }
   ],
   "tests": [
-   "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
-   "resolver::tests::a_conflicting_announcement_below_the_current_height_is_not_found",
-   "resolver::tests::find_next_signals_skips_transactions_below_the_current_block_height",
-   "resolver::tests::a_third_party_payment_with_an_unknown_signal_is_not_a_beacon_signal",
-   "resolver::tests::a_third_party_copy_of_a_known_announcement_does_not_set_confirmations",
-   "resolver::tests::a_signal_spending_from_another_beacon_is_not_a_signal_of_this_one",
-   "resolver::tests::a_coinbase_input_does_not_make_a_beacon_signal",
-   "resolver::tests::a_signal_whose_beacon_prevout_was_left_out_is_a_driver_error",
-   "resolver::tests::a_left_out_prevout_beside_a_beacon_prevout_does_not_hide_the_signal",
-   "resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order",
-   "resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
-   "resolver::tests::a_parked_update_below_the_introducing_height_still_applies"
+   "resolver::tests::rotation::a_later_update_at_the_introducing_height_is_found_and_applied",
+   "resolver::tests::rotation::a_conflicting_announcement_below_the_current_height_is_not_found",
+   "resolver::tests::rotation::find_next_signals_skips_transactions_below_the_current_block_height",
+   "resolver::tests::signals::a_third_party_payment_with_an_unknown_signal_is_not_a_beacon_signal",
+   "resolver::tests::signals::a_third_party_copy_of_a_known_announcement_does_not_set_confirmations",
+   "resolver::tests::signals::a_signal_spending_from_another_beacon_is_not_a_signal_of_this_one",
+   "resolver::tests::signals::a_coinbase_input_does_not_make_a_beacon_signal",
+   "resolver::tests::signals::a_signal_whose_beacon_prevout_was_left_out_is_a_driver_error",
+   "resolver::tests::signals::a_left_out_prevout_beside_a_beacon_prevout_does_not_hide_the_signal",
+   "resolver::tests::removed_beacons::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order",
+   "resolver::tests::signals::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
+   "resolver::tests::rotation::a_parked_update_below_the_introducing_height_still_applies"
   ]
  },
  {
@@ -37,10 +37,10 @@
    }
   ],
   "tests": [
-   "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
-   "resolver::tests::a_signal_from_a_removed_beacon_is_ignored",
-   "resolver::tests::a_parked_update_below_the_introducing_height_still_applies",
-   "resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order"
+   "resolver::tests::rotation::a_later_update_at_the_introducing_height_is_found_and_applied",
+   "resolver::tests::removed_beacons::a_signal_from_a_removed_beacon_is_ignored",
+   "resolver::tests::rotation::a_parked_update_below_the_introducing_height_still_applies",
+   "resolver::tests::removed_beacons::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order"
   ]
  },
  {
@@ -55,10 +55,10 @@
    }
   ],
   "tests": [
-   "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
-   "resolver::tests::a_signal_from_a_removed_beacon_is_ignored",
-   "resolver::tests::a_parked_update_below_the_introducing_height_still_applies",
-   "resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order"
+   "resolver::tests::rotation::a_later_update_at_the_introducing_height_is_found_and_applied",
+   "resolver::tests::removed_beacons::a_signal_from_a_removed_beacon_is_ignored",
+   "resolver::tests::rotation::a_parked_update_below_the_introducing_height_still_applies",
+   "resolver::tests::removed_beacons::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order"
   ]
  },
  {
@@ -73,9 +73,9 @@
    }
   ],
   "tests": [
-   "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
-   "resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
-   "resolver::tests::pending_announcement_resolves_to_the_confirmed_version"
+   "resolver::tests::rotation::a_later_update_at_the_introducing_height_is_found_and_applied",
+   "resolver::tests::signals::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
+   "resolver::tests::signals::pending_announcement_resolves_to_the_confirmed_version"
   ]
  },
  {
@@ -91,10 +91,10 @@
   ],
   "tests": [
    "document::tests::deactivate_update_round_trip",
-   "resolver::tests::a_deactivated_genesis_document_stops_before_applying_any_update",
-   "resolver::tests::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
-   "resolver::tests::a_matching_duplicate_of_the_deactivating_update_resolves_deactivated",
-   "resolver::tests::an_update_after_deactivation_is_never_applied_or_judged"
+   "resolver::tests::beacon_scan::a_deactivated_genesis_document_stops_before_applying_any_update",
+   "resolver::tests::deactivation::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
+   "resolver::tests::deactivation::a_matching_duplicate_of_the_deactivating_update_resolves_deactivated",
+   "resolver::tests::deactivation::an_update_after_deactivation_is_never_applied_or_judged"
   ]
  },
  {
@@ -110,10 +110,10 @@
   ],
   "tests": [
    "document::tests::deactivate_update_round_trip",
-   "resolver::tests::a_deactivated_genesis_document_stops_before_applying_any_update",
-   "resolver::tests::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
-   "resolver::tests::a_matching_duplicate_of_the_deactivating_update_resolves_deactivated",
-   "resolver::tests::an_update_after_deactivation_is_never_applied_or_judged"
+   "resolver::tests::beacon_scan::a_deactivated_genesis_document_stops_before_applying_any_update",
+   "resolver::tests::deactivation::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
+   "resolver::tests::deactivation::a_matching_duplicate_of_the_deactivating_update_resolves_deactivated",
+   "resolver::tests::deactivation::an_update_after_deactivation_is_never_applied_or_judged"
   ]
  },
  {
@@ -128,7 +128,7 @@
    }
   ],
   "tests": [
-   "resolver::tests::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing"
+   "resolver::tests::deactivation::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing"
   ]
  },
  {
@@ -425,8 +425,8 @@
    }
   ],
   "tests": [
-   "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
-   "resolver::tests::version_time_after_a_skipped_version_is_late_publishing"
+   "resolver::tests::rotation::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+   "resolver::tests::versions::version_time_after_a_skipped_version_is_late_publishing"
   ]
  },
  {
@@ -441,7 +441,7 @@
    }
   ],
   "tests": [
-   "resolver::tests::source_hash_mismatch_raises_invalid_did_update"
+   "resolver::tests::versions::source_hash_mismatch_raises_invalid_did_update"
   ]
  },
  {
@@ -719,7 +719,7 @@
    }
   ],
   "tests": [
-   "resolver::tests::content_type_is_application_did_whatever_accept_holds"
+   "resolver::tests::options::content_type_is_application_did_whatever_accept_holds"
   ]
  },
  {

@@ -1,3 +1,6 @@
+//! The version a resolution ends at: `versionId`, `versionTime`, late publishing,
+//! and histories that lack the version or an update.
+
 use super::*;
 
 /// A resolution whose `versionTime` falls mid-batch returns the version

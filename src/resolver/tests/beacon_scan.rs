@@ -1,3 +1,6 @@
+//! Scanning at the end of the walk: a version stop or a deactivation still scans
+//! the beacons the document declares, up to the cap on their number.
+
 use super::*;
 
 /// `versionId=1` still runs Find Beacon Signals over the genesis beacons

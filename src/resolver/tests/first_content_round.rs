@@ -1,3 +1,6 @@
+//! The first content round: what it asks for ahead of the walk, and the signal
+//! it stops at.
+
 use super::*;
 
 /// The first content round over `case`'s signal, with a Singleton signal

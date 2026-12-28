@@ -1,3 +1,6 @@
+//! A genesis document from a content round, and documents without a beacon or a
+//! `capabilityInvocation`.
+
 use super::*;
 
 /// One pass holds U1, which the sidecar holds and which adds an SMT

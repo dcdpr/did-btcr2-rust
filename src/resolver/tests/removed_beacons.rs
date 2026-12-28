@@ -1,3 +1,5 @@
+//! Beacons an update removed: their signals and version gaps are ignored.
+
 use super::*;
 
 /// A patch that REPLACES the first genesis beacon (A, `/service/0`) with a

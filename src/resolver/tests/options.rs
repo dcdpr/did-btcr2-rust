@@ -1,3 +1,6 @@
+//! Resolution options and the resolution result: the Esplora URL, the version
+//! conflict, the chain tip, the sidecar tables and the metadata.
+
 use super::*;
 
 /// Build a minimal Singleton-beacon resolver over the regtest k1 qgpakaw4

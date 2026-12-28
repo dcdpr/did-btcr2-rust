@@ -26,12 +26,12 @@
    }
   ],
   "tests": [
-   "resolver::tests::signal_below_min_conf_is_skipped_and_at_min_conf_applies",
-   "resolver::tests::min_conf_one_applies_a_one_confirmation_signal",
-   "resolver::tests::unconfirmed_needed_signal_is_skipped",
-   "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
-   "resolver::tests::a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one",
-   "resolver::tests::an_unconfirmed_signal_at_the_tip_is_not_processed_at_min_conf_one"
+   "resolver::tests::confirmations::signal_below_min_conf_is_skipped_and_at_min_conf_applies",
+   "resolver::tests::confirmations::min_conf_one_applies_a_one_confirmation_signal",
+   "resolver::tests::signals::unconfirmed_needed_signal_is_skipped",
+   "resolver::tests::signals::pending_announcement_resolves_to_the_confirmed_version",
+   "resolver::tests::options::a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one",
+   "resolver::tests::confirmations::an_unconfirmed_signal_at_the_tip_is_not_processed_at_min_conf_one"
   ]
  },
  {

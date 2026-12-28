@@ -1,9 +1,7 @@
-use super::*;
+//! SMT Beacons end to end: requested like the other beacons, their signals
+//! judged by Process SMT Beacon against the sidecar's proofs.
 
-// ──────────────────────────────────────────────────────────────────────
-// SMT Beacons end to end: requested like the other beacons, their
-// signals judged by Process SMT Beacon against the sidecar's proofs.
-// ──────────────────────────────────────────────────────────────────────
+use super::*;
 
 /// An SMT signal whose proof and update are both in the sidecar resolves
 /// from the sidecar alone: the proof is found by the signal's root,

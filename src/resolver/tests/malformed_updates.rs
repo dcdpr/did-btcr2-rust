@@ -1,3 +1,6 @@
+//! Updates with a malformed member: refused at the step that uses the member,
+//! without effect when never applied.
+
 use super::*;
 
 /// An update whose `sourceHash` or `targetHash` is not base64url without

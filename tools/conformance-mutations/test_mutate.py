@@ -47,7 +47,7 @@ mu.COPY = TREE
 cites = [
     "document::tests::invalid_did_update_detail",
     "document::tests::update_rejects_id_change",
-    "resolver::tests::minted_fork_raises_late_publishing",
+    "resolver::tests::minted::minted_fork_raises_late_publishing",
     "identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did",
     "identifier::sha256_hash_serde_tests::sha256_hash_round_trips_as_base64url_no_pad",
     "update::tests::confirm_duplicate_in_range_mismatch_is_late_publishing",
@@ -77,13 +77,13 @@ for path in catalogs:
 rel, span = mu.locate("document::tests::source_documents")
 check(mu.enclosing_fn(rel, span[0] + 2) == "source_documents",
       f"enclosing_fn at {rel}:{span[0] + 2} is {mu.enclosing_fn(rel, span[0] + 2)}, not source_documents")
-rel2, span2 = mu.locate("resolver::tests::minted_fork_raises_late_publishing")
+rel2, span2 = mu.locate("resolver::tests::minted::minted_fork_raises_late_publishing")
 mid = (span2[0] + span2[1]) // 2
 
 # Two scripted failures: one panics inside another fn (collateral), one inside its own body.
 out = f"""running 2 tests
 test document::tests::update_rejects_id_change ... FAILED
-test resolver::tests::minted_fork_raises_late_publishing ... FAILED
+test resolver::tests::minted::minted_fork_raises_late_publishing ... FAILED
 
 failures:
 
@@ -93,20 +93,20 @@ thread 'document::tests::update_rejects_id_change' panicked at {rel}:{span[0]+2}
 the source documents build
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 
----- resolver::tests::minted_fork_raises_late_publishing stdout ----
+---- resolver::tests::minted::minted_fork_raises_late_publishing stdout ----
 
-thread 'resolver::tests::minted_fork_raises_late_publishing' panicked at {rel2}:{mid}:9:
+thread 'resolver::tests::minted::minted_fork_raises_late_publishing' panicked at {rel2}:{mid}:9:
 assertion `left == right` failed
 
 failures:
     document::tests::update_rejects_id_change
-    resolver::tests::minted_fork_raises_late_publishing
+    resolver::tests::minted::minted_fork_raises_late_publishing
 
 test result: FAILED. 0 passed; 2 failed
 """
 failed = mu.failed(out)
 check(failed == ["document::tests::update_rejects_id_change",
-                 "resolver::tests::minted_fork_raises_late_publishing"],
+                 "resolver::tests::minted::minted_fork_raises_late_publishing"],
       f"failed() parsed {failed}")
 collateral = mu.classify(failed[0], mu.first_panic(out, failed[0]))
 check(collateral.get("kind") == "collateral" and collateral.get("in") == "source_documents"

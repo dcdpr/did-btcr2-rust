@@ -1,3 +1,5 @@
+//! `minConf` and the `confirmations` the metadata reports.
+
 use super::*;
 
 /// The `minConf` boundary, with the default of six: a signal at height

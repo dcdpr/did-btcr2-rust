@@ -1,3 +1,5 @@
+//! The resolver's tests, by topic, and the helpers the topics share.
+
 use super::*;
 use crate::document::Document;
 use crate::error::{ErrorCode, assert_keeps_cause};
@@ -192,7 +194,7 @@ fn first_beacon_address(resolver: &Resolver) -> Address {
 
 /// Build a minimal Singleton-beacon resolver over the regtest k1 qgpakaw4
 /// resolved DID document with a caller-supplied sidecar + chain tip. Shared by
-/// the RESOLVE-NN FSM tests below. The document is the in-repository copy
+/// the tests of several topics. The document is the in-repository copy
 /// of that vendor file at `19f8d424`, so this never skips: an absent copy
 /// is a failure.
 fn resolver_with(sidecar: SidecarData, chain_tip_height: u32) -> Resolver {
@@ -858,7 +860,7 @@ fn drive_to_resolved(resolver: Resolver, txs: Vec<Transaction>) -> ResolutionRes
 /// `source_hash` equals the locally-constructed initial document's `hash()`.
 /// This is what makes the apply loop actually APPLY update1 rather than
 /// reject it at the sourceHash check (resolve.md "Apply update" step 1) — the
-/// precondition for every full-drive test below to be
+/// precondition for every full-drive test of the topics to be
 /// non-vacuous.
 #[test]
 fn chained_two_updates_chains_to_initial_doc() {
@@ -1146,7 +1148,7 @@ fn chain_first_beacon(initial: &InitialDocument) -> String {
 
 /// A [`ChainFixture`] holding exactly the given captured address responses.
 ///
-/// Built directly rather than read off disk: these tests pin the pump's
+/// Built directly rather than read off disk: its users pin the pump's
 /// ROUTING, and their bodies come from `confirmed_signal_tx`, whose
 /// `Transaction` values a JSON envelope would have to round-trip through a
 /// serializer the type does not provide. `signals` stays empty because the

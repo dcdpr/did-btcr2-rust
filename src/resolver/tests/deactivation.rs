@@ -1,3 +1,6 @@
+//! What announcements after a deactivation do: a duplicate is still confirmed, a
+//! later update never judged.
+
 use super::*;
 
 /// After a deactivating update, the resolver drops only the updates past

@@ -1,3 +1,6 @@
+//! Beacons an update adds mid-walk: which of their signals are found, by the
+//! block height at which the beacon appears.
+
 use super::*;
 
 /// Genesis beacons A, B, C; v2 (from A) adds D; v3 from D; v4 from A.

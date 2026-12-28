@@ -1,3 +1,6 @@
+//! Process SMT Beacon: which proof of the sidecar answers a root, whether it
+//! verifies, and what it announces.
+
 use super::*;
 use crate::smt::SmtProofError;
 use crate::test_support::smt::{

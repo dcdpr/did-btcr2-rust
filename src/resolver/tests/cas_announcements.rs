@@ -1,3 +1,6 @@
+//! CAS Beacons: the announcement a signal commits to, from the sidecar or a
+//! content round, and the update it names for the DID.
+
 use super::*;
 
 /// The JCS bytes of `announcement`: what a content store holds under its

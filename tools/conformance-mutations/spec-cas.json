@@ -11,8 +11,8 @@
    }
   ],
   "tests": [
-   "resolver::tests::content_whose_raw_hash_differs_is_not_used",
-   "resolver::tests::cas_content_under_another_hash_is_missing_update_data",
+   "resolver::tests::update_content::content_whose_raw_hash_differs_is_not_used",
+   "resolver::tests::cas_announcements::cas_content_under_another_hash_is_missing_update_data",
    "document::tests::a_supplied_genesis_whose_raw_hash_differs_is_missing_genesis_document"
   ]
  },
@@ -58,7 +58,7 @@
    }
   ],
   "tests": [
-   "resolver::tests::an_answered_update_not_in_jcs_form_is_invalid_did_update"
+   "resolver::tests::update_content::an_answered_update_not_in_jcs_form_is_invalid_did_update"
   ]
  },
  {
@@ -88,7 +88,7 @@
    }
   ],
   "tests": [
-   "resolver::tests::an_answered_update_not_in_jcs_form_is_invalid_did_update"
+   "resolver::tests::update_content::an_answered_update_not_in_jcs_form_is_invalid_did_update"
   ]
  },
  {
@@ -103,7 +103,7 @@
    }
   ],
   "tests": [
-   "resolver::tests::an_announcement_entry_is_compared_with_the_update_json_document_hash"
+   "resolver::tests::cas_announcements::an_announcement_entry_is_compared_with_the_update_json_document_hash"
   ]
  },
  {
@@ -118,9 +118,9 @@
    }
   ],
   "tests": [
-   "resolver::tests::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content",
-   "resolver::tests::an_announcement_and_its_update_only_in_content_take_two_content_rounds",
-   "resolver::tests::an_announcement_entry_is_compared_with_the_update_json_document_hash",
+   "resolver::tests::cas_announcements::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content",
+   "resolver::tests::cas_announcements::an_announcement_and_its_update_only_in_content_take_two_content_rounds",
+   "resolver::tests::cas_announcements::an_announcement_entry_is_compared_with_the_update_json_document_hash",
    "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ]
  },
@@ -136,8 +136,8 @@
    }
   ],
   "tests": [
-   "resolver::tests::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content",
-   "resolver::tests::a_cas_announcement_with_no_entry_for_the_did_announces_no_update",
+   "resolver::tests::cas_announcements::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content",
+   "resolver::tests::cas_announcements::a_cas_announcement_with_no_entry_for_the_did_announces_no_update",
    "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output"
   ]
  },
@@ -153,8 +153,8 @@
    }
   ],
   "tests": [
-   "resolver::tests::the_first_content_round_stops_at_a_signal_whose_held_update_is_refused",
-   "resolver::tests::a_refused_held_update_fetches_no_content_for_the_signals_behind_it"
+   "resolver::tests::first_content_round::the_first_content_round_stops_at_a_signal_whose_held_update_is_refused",
+   "resolver::tests::smt_walk::a_refused_held_update_fetches_no_content_for_the_signals_behind_it"
   ]
  }
 ]

@@ -1,3 +1,6 @@
+//! Updates the sidecar lacks: requested by hash in a content round, checked
+//! against the hash and the form, and then applied.
+
 use super::*;
 
 /// A Singleton Beacon Signal whose update the sidecar does not hold is
