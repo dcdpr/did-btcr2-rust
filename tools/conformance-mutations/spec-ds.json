@@ -2,10 +2,10 @@
  {
   "row": "beacons.md:process-each-found-signal",
   "label": "a",
-  "desc": "`src/resolver.rs` `judge_pass`: `signals.truncate(1)` right after the signal sort (only the first found signal is processed)",
+  "desc": "`src/resolver/walk.rs` `judge_pass`: `signals.truncate(1)` right after the signal sort (only the first found signal is processed)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/walk.rs",
     "old": "                s.beacon_address.to_string(),\n            )\n        });\n\n        // `may_request` is true",
     "new": "                s.beacon_address.to_string(),\n            )\n        });\n        signals.truncate(1);\n\n        // `may_request` is true"
    }
@@ -28,10 +28,10 @@
  {
   "row": "beacons.md:active-beacons-in-service",
   "label": "a",
-  "desc": "`src/resolver.rs` `next_signals_requests`: the round's beacons are only the first service (`.take(1)`), so the other beacons are never scanned",
+  "desc": "`src/resolver/signals.rs` `next_signals_requests`: the round's beacons are only the first service (`.take(1)`), so the other beacons are never scanned",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/signals.rs",
     "old": "            .iter()\n            .map(|beacon| (beacon.ty, beacon.address().to_string()))",
     "new": "            .iter()\n            .take(1)\n            .map(|beacon| (beacon.ty, beacon.address().to_string()))"
    }
@@ -46,10 +46,10 @@
  {
   "row": "beacons.md:active-beacons-in-service",
   "label": "b",
-  "desc": "`src/resolver.rs` `judge_pass`: the signal sort is descending (`Reverse` on its key)",
+  "desc": "`src/resolver/walk.rs` `judge_pass`: the signal sort is descending (`Reverse` on its key)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/walk.rs",
     "old": "        signals.sort_by_cached_key(|s| {\n            (\n                s.update.target_version_id(),\n                s.block_height,\n                txid_display_key(&s.txid),\n                s.beacon_address.to_string(),\n            )\n        });",
     "new": "        signals.sort_by_cached_key(|s| {\n            std::cmp::Reverse((\n                s.update.target_version_id(),\n                s.block_height,\n                txid_display_key(&s.txid),\n                s.beacon_address.to_string(),\n            ))\n        });"
    }
@@ -64,10 +64,10 @@
  {
   "row": "beacons.md:resolvers-support-beacon-types",
   "label": "a",
-  "desc": "`src/resolver.rs` `next_signals_requests`: a Singleton beacon is refused as `UNSUPPORTED_BEACON` at request build while CAS and SMT beacons are still requested",
+  "desc": "`src/resolver/signals.rs` `next_signals_requests`: a Singleton beacon is refused as `UNSUPPORTED_BEACON` at request build while CAS and SMT beacons are still requested",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/signals.rs",
     "old": "                BeaconType::Singleton | BeaconType::Cas | BeaconType::SparseMerkleTree => {\n                    // TODO: Move this to Esploda",
     "new": "                BeaconType::Singleton => {\n                    return Err(Btcr2Error::unsupported_beacon(\n                        \"singleton beacon resolution is not yet implemented\",\n                    ));\n                }\n                BeaconType::Cas | BeaconType::SparseMerkleTree => {\n                    // TODO: Move this to Esploda"
    }
@@ -100,10 +100,10 @@
  {
   "row": "deactivate.md:add-deactivated-true",
   "label": "b",
-  "desc": "`src/resolver.rs` `drop_updates_past_deactivation`: the walk no longer drops the updates past a deactivated version",
+  "desc": "`src/resolver/walk.rs` `drop_updates_past_deactivation`: the walk no longer drops the updates past a deactivated version",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/walk.rs",
     "old": "        if self.doc().fields.deactivated {\n            signals.retain(|s| s.update.target_version_id() <= self.current_version_id);",
     "new": "        if false && self.doc().fields.deactivated {\n            signals.retain(|s| s.update.target_version_id() <= self.current_version_id);"
    }
@@ -119,10 +119,10 @@
  {
   "row": "deactivate.md:add-deactivated-true",
   "label": "c",
-  "desc": "`src/resolver.rs` `drop_updates_past_deactivation`: after a deactivation the walk also drops the duplicates of the deactivated version, so none reaches Confirm Duplicate Update",
+  "desc": "`src/resolver/walk.rs` `drop_updates_past_deactivation`: after a deactivation the walk also drops the duplicates of the deactivated version, so none reaches Confirm Duplicate Update",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/walk.rs",
     "old": "            signals.retain(|s| s.update.target_version_id() <= self.current_version_id);",
     "new": "            signals.retain(|s| s.update.target_version_id() < self.current_version_id);"
    }
@@ -416,10 +416,10 @@
  {
   "row": "data-structures.md:target-version-id-plus-one",
   "label": "a",
-  "desc": "`src/resolver.rs` `apply_signals`: the version-gap check (`return Err(Btcr2Error::late_publishing(..))`) disabled",
+  "desc": "`src/resolver/walk.rs` `apply_signals`: the version-gap check (`return Err(Btcr2Error::late_publishing(..))`) disabled",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/walk.rs",
     "old": "            if target_version_id\n                > self\n",
     "new": "            if false\n                && target_version_id\n                > self\n"
    }
@@ -432,10 +432,10 @@
  {
   "row": "data-structures.md:source-hash-applied-to",
   "label": "a",
-  "desc": "`src/resolver.rs` `apply_signals`: `if update.source_hash != contemporary_hash` becomes `if false && …`",
+  "desc": "`src/resolver/walk.rs` `apply_signals`: `if update.source_hash != contemporary_hash` becomes `if false && …`",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/walk.rs",
     "old": "if update.source_hash != contemporary_hash {",
     "new": "if false && update.source_hash != contemporary_hash {"
    }

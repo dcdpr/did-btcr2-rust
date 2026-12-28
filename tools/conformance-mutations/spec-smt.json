@@ -220,7 +220,7 @@
   ],
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "Ok(proof) => proof.verify(did).map_err(SmtCandidateFailure::Unverified),",
     "new": "Ok(proof) => Ok(proof.update_id().and_then(|bytes| Sha256Hash::try_from(bytes.to_vec()).ok())),"
    }
@@ -724,7 +724,7 @@
   ],
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "(None, None) => return Err(Btcr2Error::missing_smt_proof(smt_root, ignored)),",
     "new": "(None, None) => return Ok(Announced::Nothing),"
    }
@@ -739,7 +739,7 @@
   ],
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "Some(Ok(Announced::Nothing)) => continue,\n                Some(Err(_)) => break,",
     "new": "Some(Ok(Announced::Nothing)) => continue,\n                Some(Err(_)) => signal.signal_bytes,"
    }
@@ -823,7 +823,7 @@
   ],
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/signals.rs",
     "old": "BeaconType::Singleton | BeaconType::Cas | BeaconType::SparseMerkleTree => {",
     "new": "BeaconType::SparseMerkleTree => return Err(Btcr2Error::unsupported_beacon(\"sparse Merkle tree beacon resolution is not yet implemented\")),\n                BeaconType::Singleton | BeaconType::Cas => {"
    }
@@ -838,7 +838,7 @@
   ],
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "if json_document_hash != hash {",
     "new": "if false && json_document_hash != hash {"
    }
@@ -853,7 +853,7 @@
   ],
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "if json_document_hash != hash {",
     "new": "if json_document_hash == hash {"
    }
@@ -900,7 +900,7 @@
   ],
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "for candidate in candidates {",
     "new": "for candidate in candidates.iter().take(1) {"
    }
@@ -916,7 +916,7 @@
   ],
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "for candidate in candidates {",
     "new": "for candidate in candidates.iter().rev().take(1) {"
    }
@@ -931,7 +931,7 @@
   ],
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "Some(earlier) if earlier != announced => {",
     "new": "Some(earlier) if false && earlier != announced => {"
    }
@@ -947,7 +947,7 @@
   ],
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "return Ok(Announced::Nothing);",
     "new": "return Ok(Announced::Update(smt_root));"
    }
@@ -963,7 +963,7 @@
   ],
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "Some(Ok(Announced::Nothing)) => continue,\n                Some(Err(_)) => break,",
     "new": "Some(Ok(Announced::Nothing)) => continue,\n                Some(Err(_)) => continue,"
    }
@@ -979,7 +979,7 @@
   ],
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "None if signal.beacon_type == BeaconType::Cas => continue,",
     "new": "None if signal.beacon_type != BeaconType::Singleton => continue,"
    }

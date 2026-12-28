@@ -17,12 +17,12 @@
  {
   "row": "resolve.md:signal-confirmed-min-conf",
   "label": "d",
-  "desc": "`src/resolver.rs` `find_next_signals`: `Status::Unconfirmed => continue` instead yields a confirmation at `current_block_height` (a mempool transaction counts as buried under the caller's tip)",
+  "desc": "`src/resolver/signals.rs` `find_next_signals`: `Status::Unconfirmed => continue` instead yields a confirmation at `current_block_height` (a mempool transaction counts as buried under the caller's tip)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/signals.rs",
     "old": "                    Status::Unconfirmed => continue,",
-    "new": "                    Status::Unconfirmed => (\n                        DateTime::<Utc>::default(),\n                        self.current_block_height.unwrap_or(0),\n                        BlockHash::all_zeros(),\n                    ),"
+    "new": "                    Status::Unconfirmed => (\n                        chrono::DateTime::<chrono::Utc>::default(),\n                        self.current_block_height.unwrap_or(0),\n                        esploda::bitcoin::BlockHash::all_zeros(),\n                    ),"
    }
   ],
   "tests": [

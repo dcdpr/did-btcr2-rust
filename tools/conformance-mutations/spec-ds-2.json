@@ -2,10 +2,10 @@
  {
   "row": "beacons.md:process-each-found-signal",
   "label": "b",
-  "desc": "`src/resolver.rs` `find_next_signals`: the `current_block_height` filter disabled (transactions below it are found)",
+  "desc": "`src/resolver/signals.rs` `find_next_signals`: the `current_block_height` filter disabled (transactions below it are found)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/signals.rs",
     "old": "                if block_height < self.current_block_height.unwrap_or(0) {",
     "new": "                if false && block_height < self.current_block_height.unwrap_or(0) {"
    }
@@ -28,10 +28,10 @@
  {
   "row": "beacons.md:process-each-found-signal",
   "label": "c",
-  "desc": "`src/resolver.rs` `find_next_signals`: the height filter is strict (`<=`; a transaction at `current_block_height` is not found)",
+  "desc": "`src/resolver/signals.rs` `find_next_signals`: the height filter is strict (`<=`; a transaction at `current_block_height` is not found)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/signals.rs",
     "old": "                if block_height < self.current_block_height.unwrap_or(0) {",
     "new": "                if block_height <= self.current_block_height.unwrap_or(0) {"
    }
@@ -54,10 +54,10 @@
  {
   "row": "beacons.md:process-each-found-signal",
   "label": "d",
-  "desc": "`src/resolver.rs` `find_next_signals`: a transaction that does not spend from the beacon is not skipped",
+  "desc": "`src/resolver/signals.rs` `find_next_signals`: a transaction that does not spend from the beacon is not skipped",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/signals.rs",
     "old": "                if spend == BeaconSpend::DoesNotSpend {",
     "new": "                if false && spend == BeaconSpend::DoesNotSpend {"
    }
@@ -106,10 +106,10 @@
  {
   "row": "beacons.md:process-each-found-signal",
   "label": "f",
-  "desc": "`src/resolver.rs` `find_next_signals`: an undecidable spend (beacon prevout left out) is skipped instead of refused",
+  "desc": "`src/resolver/signals.rs` `find_next_signals`: an undecidable spend (beacon prevout left out) is skipped instead of refused",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/signals.rs",
     "old": "                if spend == BeaconSpend::Undecidable {\n                    return Err(DriverError::MissingPrevout {",
     "new": "                if spend == BeaconSpend::Undecidable {\n                    continue;\n                }\n                if false {\n                    return Err(DriverError::MissingPrevout {"
    }
@@ -158,10 +158,10 @@
  {
   "row": "beacons.md:process-each-found-signal",
   "label": "h",
-  "desc": "`src/resolver.rs` `judge_pass`: the sort key drops the txid and beacon-address tiebreaks (order follows history arrival)",
+  "desc": "`src/resolver/walk.rs` `judge_pass`: the sort key drops the txid and beacon-address tiebreaks (order follows history arrival)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/walk.rs",
     "old": "                s.block_height,\n                txid_display_key(&s.txid),\n                s.beacon_address.to_string(),\n",
     "new": "                s.block_height,\n"
    }

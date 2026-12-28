@@ -2,10 +2,10 @@
  {
   "row": "update-data-distribution.md:cas-retrieval-hash-verified",
   "label": "cas-a",
-  "desc": "`src/resolver.rs` `raw_content`: accepts content whose SHA-256 is not the requested hash (`if false && digest != hash`)",
+  "desc": "`src/resolver/content.rs` `raw_content`: accepts content whose SHA-256 is not the requested hash (`if false && digest != hash`)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "if digest != hash {",
     "new": "if false && digest != hash {"
    }
@@ -19,10 +19,10 @@
  {
   "row": "update-data-distribution.md:cas-retrieval-hash-verified",
   "label": "cas-b",
-  "desc": "`src/resolver.rs` `raw_content`: refuses content whose SHA-256 is the requested hash, so the driven CAS vectors fail (reachability)",
+  "desc": "`src/resolver/content.rs` `raw_content`: refuses content whose SHA-256 is the requested hash, so the driven CAS vectors fail (reachability)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "if digest != hash {",
     "new": "if digest == hash {"
    }
@@ -34,10 +34,10 @@
  {
   "row": "note:genesis-cas-fallback",
   "label": "cas-c",
-  "desc": "`src/resolver.rs` `genesis_from_content`: treats every answered genesis document as not available, breaking the genesis CAS fallback",
+  "desc": "`src/resolver/content.rs` `genesis_from_content`: treats every answered genesis document as not available, breaking the genesis CAS fallback",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "match raw_content(pending.hash, &bytes, MAX_DOCUMENT_BYTES) {",
     "new": "match RawContent::Other {"
    }
@@ -49,10 +49,10 @@
  {
   "row": "resolve.md:update-hash-compared-to-signal",
   "label": "cas-a",
-  "desc": "`src/resolver.rs` `update_from_content`: accepts an update whose JSON Document Hash is not the signal's update hash (`if false && json_document_hash != hash`)",
+  "desc": "`src/resolver/content.rs` `update_from_content`: accepts an update whose JSON Document Hash is not the signal's update hash (`if false && json_document_hash != hash`)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "if json_document_hash != hash {",
     "new": "if false && json_document_hash != hash {"
    }
@@ -64,10 +64,10 @@
  {
   "row": "resolve.md:update-hash-compared-to-signal",
   "label": "cas-b",
-  "desc": "`src/resolver.rs` `update_from_content`: refuses an update whose JSON Document Hash matches, so the driven CAS updates fail (reachability)",
+  "desc": "`src/resolver/content.rs` `update_from_content`: refuses an update whose JSON Document Hash matches, so the driven CAS updates fail (reachability)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "if json_document_hash != hash {",
     "new": "if json_document_hash == hash {"
    }
@@ -79,10 +79,10 @@
  {
   "row": "resolve.md:update-hash-compared-to-signal",
   "label": "cas-d",
-  "desc": "`src/resolver.rs` `update_from_content`: an update whose JSON Document Hash is not the signal's update hash is treated as not available (`return Ok(None)`, MISSING_UPDATE_DATA) instead of INVALID_DID_UPDATE",
+  "desc": "`src/resolver/content.rs` `update_from_content`: an update whose JSON Document Hash is not the signal's update hash is treated as not available (`return Ok(None)`, MISSING_UPDATE_DATA) instead of INVALID_DID_UPDATE",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "if json_document_hash != hash {",
     "new": "if json_document_hash != hash {\n        return Ok(None);\n    }\n    if false {"
    }
@@ -94,10 +94,10 @@
  {
   "row": "data-structures.md:sidecar-maps-dids-to-update-hashes",
   "label": "cas-a",
-  "desc": "`src/resolver.rs` `update_from_content`: the update named by an announcement entry is accepted though its JSON Document Hash is not the entry (`if false && json_document_hash != hash`)",
+  "desc": "`src/resolver/content.rs` `update_from_content`: the update named by an announcement entry is accepted though its JSON Document Hash is not the entry (`if false && json_document_hash != hash`)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "if json_document_hash != hash {",
     "new": "if false && json_document_hash != hash {"
    }
@@ -109,10 +109,10 @@
  {
   "row": "data-structures.md:sidecar-maps-dids-to-update-hashes",
   "label": "cas-b",
-  "desc": "`src/resolver.rs` `held_announcement`: the CAS arm ignores the announcement's entry for the DID, as if it named no update",
+  "desc": "`src/resolver/content.rs` `held_announcement`: the CAS arm ignores the announcement's entry for the DID, as if it named no update",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "update_hash.map_or(Announced::Nothing, Announced::Update)",
     "new": "update_hash.map_or(Announced::Nothing, |_| Announced::Nothing)"
    }
@@ -127,10 +127,10 @@
  {
   "row": "beacons.md:resolvers-support-beacon-types",
   "label": "cas-a",
-  "desc": "`src/resolver.rs` `held_announcement`: a CAS signal's bytes are used as the update hash, as the Singleton arm does (no CAS Announcement is read)",
+  "desc": "`src/resolver/content.rs` `held_announcement`: a CAS signal's bytes are used as the update hash, as the Singleton arm does (no CAS Announcement is read)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "BeaconType::Singleton => Some(Ok(Announced::Update(signal.signal_bytes))),",
     "new": "BeaconType::Singleton | BeaconType::Cas => Some(Ok(Announced::Update(signal.signal_bytes))),"
    }
@@ -147,7 +147,7 @@
   "desc": "`first_content_round` goes on past a signal whose held update is refused at the match, though the walk raises its error there and processes nothing behind it (did-btcr2/src/operations/resolve.md:152-167): `continue` instead of stopping",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "Some(Ok(_)) => continue,\n                    Some(Err(_)) => break,",
     "new": "Some(Ok(_)) => continue,\n                    Some(Err(_)) => continue,"
    }

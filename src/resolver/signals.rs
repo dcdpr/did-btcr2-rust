@@ -1,3 +1,5 @@
+//! Find Beacon Signals: the requests of a round and the signals in the histories that answer it.
+
 use super::walk::confirmations;
 use super::{DriverError, MAX_BEACONS, NextSignal, Resolver, ResolverState};
 use crate::beacon::{BeaconSpend, BeaconType};

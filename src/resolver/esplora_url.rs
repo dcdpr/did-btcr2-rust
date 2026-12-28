@@ -1,3 +1,5 @@
+//! The rule for an Esplora base URL, and why one is refused.
+
 use crate::error::Btcr2Error;
 
 /// Check the caller's Esplora base URL once, up front, so every request URI

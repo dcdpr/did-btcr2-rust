@@ -673,8 +673,8 @@ fn method_not_supported_maps_to_501() {
 ///   chain with no signals (resolve.md, Process Next Update), as the W3C
 ///   suite's btcr2 `notFound` case asks for it: the k1 DID with
 ///   `versionId` 2;
-/// - the resolver FSM (`resolver.rs`, the `Btcr2Error::not_found(..)` return
-///   while stepping), bare.
+/// - the resolver FSM (`Resolver::history_exhausted`, the
+///   `Btcr2Error::not_found(..)` return while stepping), bare.
 ///
 /// Each row is a 404 with `#NOT_FOUND` and the error-result shape.
 #[test]

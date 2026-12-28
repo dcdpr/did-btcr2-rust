@@ -2,10 +2,10 @@
  {
   "row": "security-considerations.md:avoid-late-publishing",
   "label": "a",
-  "desc": "`src/resolver.rs` `judge_pass`: an error from `process_beacon_signals` becomes an empty set of tuples (`.unwrap_or(Tuples::Built(Vec::new()))`; a pass with a missing update is dropped whole)",
+  "desc": "`src/resolver/walk.rs` `judge_pass`: an error from `process_beacon_signals` becomes an empty set of tuples (`.unwrap_or(Tuples::Built(Vec::new()))`; a pass with a missing update is dropped whole)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/walk.rs",
     "old": "let built = match self.process_beacon_signals(&pass, final_round)? {",
     "new": "let built = match self\n            .process_beacon_signals(&pass, final_round)\n            .unwrap_or(Tuples::Built(Vec::new()))\n        {"
    }
@@ -20,10 +20,10 @@
  {
   "row": "security-considerations.md:avoid-late-publishing",
   "label": "b",
-  "desc": "`src/resolver.rs` `judge_pass`: the signal sort key wrapped in `std::cmp::Reverse` (descending)",
+  "desc": "`src/resolver/walk.rs` `judge_pass`: the signal sort key wrapped in `std::cmp::Reverse` (descending)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/walk.rs",
     "old": "        signals.sort_by_cached_key(|s| {\n            (\n                s.update.target_version_id(),\n                s.block_height,\n                txid_display_key(&s.txid),\n                s.beacon_address.to_string(),\n            )\n        });",
     "new": "        signals.sort_by_cached_key(|s| {\n            std::cmp::Reverse((\n                s.update.target_version_id(),\n                s.block_height,\n                txid_display_key(&s.txid),\n                s.beacon_address.to_string(),\n            ))\n        });"
    }
@@ -38,10 +38,10 @@
  {
   "row": "security-considerations.md:avoid-late-publishing",
   "label": "c",
-  "desc": "`src/resolver.rs` `process_beacon_signals`: a signal whose update is missing is skipped and the walk goes on (`continue` instead of `return Err(e)`; skipped, not refused)",
+  "desc": "`src/resolver/content.rs` `process_beacon_signals`: a signal whose update is missing is skipped and the walk goes on (`continue` instead of `return Err(e)`; skipped, not refused)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "                Err(e) if second_round.is_empty() => return Err(e),",
     "new": "                Err(_) if second_round.is_empty() => continue,"
    }
@@ -56,10 +56,10 @@
  {
   "row": "security-considerations.md:invalidation-attacks",
   "label": "a",
-  "desc": "`src/resolver.rs` `judge_pass`: an error from `process_beacon_signals` becomes an empty set of tuples (`.unwrap_or(Tuples::Built(Vec::new()))`; a pass with a missing update is dropped whole)",
+  "desc": "`src/resolver/walk.rs` `judge_pass`: an error from `process_beacon_signals` becomes an empty set of tuples (`.unwrap_or(Tuples::Built(Vec::new()))`; a pass with a missing update is dropped whole)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/walk.rs",
     "old": "let built = match self.process_beacon_signals(&pass, final_round)? {",
     "new": "let built = match self\n            .process_beacon_signals(&pass, final_round)\n            .unwrap_or(Tuples::Built(Vec::new()))\n        {"
    }
@@ -73,10 +73,10 @@
  {
   "row": "security-considerations.md:invalidation-attacks",
   "label": "c",
-  "desc": "`src/resolver.rs` `process_beacon_signals`: a signal whose update is missing is skipped and the walk goes on (`continue` instead of `return Err(e)`; skipped, not refused)",
+  "desc": "`src/resolver/content.rs` `process_beacon_signals`: a signal whose update is missing is skipped and the walk goes on (`continue` instead of `return Err(e)`; skipped, not refused)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "                Err(e) if second_round.is_empty() => return Err(e),",
     "new": "                Err(_) if second_round.is_empty() => continue,"
    }
@@ -362,10 +362,10 @@
  {
   "row": "resolve.md:signal-confirmed-min-conf",
   "label": "a",
-  "desc": "`src/resolver.rs` `find_next_signals`: the confirmations comparison `<` becomes `<=` (a signal at exactly `minConf` is skipped)",
+  "desc": "`src/resolver/signals.rs` `find_next_signals`: the confirmations comparison `<` becomes `<=` (a signal at exactly `minConf` is skipped)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/signals.rs",
     "old": "if confirmations(self.chain_tip_height, block_height) < self.min_conf.get() {",
     "new": "if confirmations(self.chain_tip_height, block_height) <= self.min_conf.get() {"
    }
@@ -382,10 +382,10 @@
  {
   "row": "resolve.md:signal-confirmed-min-conf",
   "label": "b",
-  "desc": "`src/resolver.rs` `find_next_signals`: the `minConf` check disabled (`if false && \u2026`)",
+  "desc": "`src/resolver/signals.rs` `find_next_signals`: the `minConf` check disabled (`if false && \u2026`)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/signals.rs",
     "old": "if confirmations(self.chain_tip_height, block_height) < self.min_conf.get() {",
     "new": "if false && confirmations(self.chain_tip_height, block_height) < self.min_conf.get() {"
    }
@@ -402,12 +402,12 @@
  {
   "row": "resolve.md:signal-confirmed-min-conf",
   "label": "c",
-  "desc": "`src/resolver.rs` `find_next_signals`: `Status::Unconfirmed => continue` instead yields a confirmation at the caller's tip (height `chain_tip_height`, a default time, `BlockHash::all_zeros()`)",
+  "desc": "`src/resolver/signals.rs` `find_next_signals`: `Status::Unconfirmed => continue` instead yields a confirmation at the caller's tip (height `chain_tip_height`, a default time, `BlockHash::all_zeros()`)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/signals.rs",
     "old": "                    Status::Unconfirmed => continue,",
-    "new": "                    Status::Unconfirmed => (\n                        DateTime::<Utc>::default(),\n                        self.chain_tip_height,\n                        BlockHash::all_zeros(),\n                    ),"
+    "new": "                    Status::Unconfirmed => (\n                        chrono::DateTime::<chrono::Utc>::default(),\n                        self.chain_tip_height,\n                        esploda::bitcoin::BlockHash::all_zeros(),\n                    ),"
    }
   ],
   "tests": [
@@ -438,10 +438,10 @@
  {
   "row": "resolve.md:late-publishing-raised",
   "label": "a",
-  "desc": "`src/resolver.rs` `apply_signals`: the version-gap `return Err(Btcr2Error::late_publishing(\u2026))` becomes `continue`",
+  "desc": "`src/resolver/walk.rs` `apply_signals`: the version-gap `return Err(Btcr2Error::late_publishing(\u2026))` becomes `continue`",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/walk.rs",
     "old": "                return Err(Btcr2Error::late_publishing(format!(\n                    \"found targetVersionId {target_version_id} while the current versionId is {}\",\n                    self.current_version_id\n                )));",
     "new": "                continue;"
    }
@@ -745,10 +745,10 @@
  {
   "row": "terminology.md:must-not-complete-resolution-if-data-missing",
   "label": "a",
-  "desc": "`src/resolver.rs` `judge_pass`: an error from `process_beacon_signals` becomes an empty set of tuples (`.unwrap_or(Tuples::Built(Vec::new()))`; a pass with a missing update is dropped whole)",
+  "desc": "`src/resolver/walk.rs` `judge_pass`: an error from `process_beacon_signals` becomes an empty set of tuples (`.unwrap_or(Tuples::Built(Vec::new()))`; a pass with a missing update is dropped whole)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/walk.rs",
     "old": "let built = match self.process_beacon_signals(&pass, final_round)? {",
     "new": "let built = match self\n            .process_beacon_signals(&pass, final_round)\n            .unwrap_or(Tuples::Built(Vec::new()))\n        {"
    }
@@ -762,10 +762,10 @@
  {
   "row": "terminology.md:must-not-complete-resolution-if-data-missing",
   "label": "c",
-  "desc": "`src/resolver.rs` `process_beacon_signals`: a signal whose update is missing is skipped and the walk goes on (`continue` instead of `return Err(e)`; skipped, not refused)",
+  "desc": "`src/resolver/content.rs` `process_beacon_signals`: a signal whose update is missing is skipped and the walk goes on (`continue` instead of `return Err(e)`; skipped, not refused)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "                Err(e) if second_round.is_empty() => return Err(e),",
     "new": "                Err(_) if second_round.is_empty() => continue,"
    }

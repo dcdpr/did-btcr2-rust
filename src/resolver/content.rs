@@ -1,3 +1,5 @@
+//! The content rounds: what a pass asks the caller for, and the tuples built from the answers.
+
 use super::{
     Announced, AppliedSignal, DriverError, NextSignal, Pass, PendingGenesis, Resolver, Tuples,
 };

@@ -1,3 +1,5 @@
+//! The walk: the tuples of a pass sorted and applied to the document one at a time.
+
 use super::signals::txid_display_key;
 use super::{
     AppliedSignal, DriverError, Pass, Resolver, ResolverFsm, ResolverState, TargetCondition,
