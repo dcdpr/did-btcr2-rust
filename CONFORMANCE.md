@@ -359,8 +359,8 @@ fails on a row-count drift. `every_covered_row_names_a_real_test` reads the libr
 fails on any test a Covered or Partial row cites that names no `#[test] fn` at that module
 path, or one that is `#[ignore]`d, so a deleted, renamed or ignored test fails the matrix
 itself; it also fails on a Partial row that cites no test or names no missing clause. Its limit:
-citations must be library unit tests in inline modules (`<module>::<inline mod>::<fn>`); any
-other form fails the check rather than passing it.
+citations must be library unit tests (`<module>::…::<fn>`), in modules that are inline or in
+their own files (`#[path]` followed); any other form fails the check rather than passing it.
 A Covered or Partial row that declares a rejection must cite tests whose bodies name the error
 it declares, directly or through an allowlisted helper; a row whose every cited test skips
 when the `test-suite` submodule is absent fails, so each row cites at least one test that
