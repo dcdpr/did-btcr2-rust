@@ -76,9 +76,10 @@ a vector under `minted/` it checks against its committed chain fixture
 
 Counts are copied from `cargo test` output; re-measure before editing them.
 
-No live-network test ships. There is no HTTP client anywhere in `src/` —
-`grep -rn 'ureq\|reqwest\|TcpStream\|std::net' src/` returns nothing. Everything
-on-chain replays from a captured fixture. Content retrieval (genesis
+No live-network test ships. There is no HTTP client anywhere in `src/` or
+`tests/vectors/` —
+`grep -rn 'ureq\|reqwest\|TcpStream\|std::net' src/ tests/vectors/` returns
+nothing. Everything on-chain replays from a captured fixture. Content retrieval (genesis
 documents, CAS Announcements and updates) is tested in `did-btcr2-client`
 against an in-process content store keyed by CID, and the vector harness
 answers the resolver's content rounds from the CAS objects committed under
@@ -784,7 +785,7 @@ Lives in `tests/vectors/chain_fixtures.rs` and `src/resolver/tests.rs`.
   for panics with the vector, the address and the round log — it does not default
   to an empty array.
 - **No HTTP client is in the loop.**
-  `grep -rn 'ureq\|reqwest\|TcpStream\|std::net' src/` returns nothing.
+  `grep -rn 'ureq\|reqwest\|TcpStream\|std::net' src/ tests/vectors/` returns nothing.
 
 A resolver step may also return `ResolverState::BlockRequests` — one
 `GET /block/{hash}` per block whose `mediantime` a proof's `expires` check
