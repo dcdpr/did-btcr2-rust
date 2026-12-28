@@ -1,7 +1,7 @@
 [package]
 name = "did-btcr2-resolver-http"
 version = "0.1.0"
-edition = "2024"
+edition.workspace = true
 rust-version.workspace = true
 publish = false
 
@@ -10,17 +10,17 @@ name = "did-btcr2-resolver-http"
 path = "src/main.rs"
 
 [dependencies]
-did-btcr2 = { path = "../.." }
-did-btcr2-client = { path = "../did-btcr2-client" }
+did-btcr2.workspace = true
+did-btcr2-client.workspace = true
 # Blocking HTTP/1.1 listener: 5 transitive crates with default features, no TLS
 # (TLS is behind the non-default ssl-* features and is not wanted here).
-tiny_http = "0.12"
-onlyargs = "0.2"
-onlyerror = "0.1"
-error-iter = "0.4"
+tiny_http.workspace = true
+onlyargs.workspace = true
+onlyerror.workspace = true
+error-iter.workspace = true
 # Field-ordered request log line (serde_json's default map sorts keys).
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
 
 [dev-dependencies]
 # Validates the resolved document against the vendored W3C suite's draft-04
@@ -28,7 +28,7 @@ serde_json = "1"
 # 62); the schema only uses internal `#/$defs` refs, so none of that is needed.
 jsonschema = { version = "0.56", default-features = false }
 # The one socket smoke test's client (already a client-crate dependency).
-ureq = "3"
+ureq.workspace = true
 # Request and response types for an in-test `BtcTransport` that counts the
 # upstream calls one resolution makes (already a client-crate dependency).
-http = "1"
+http.workspace = true

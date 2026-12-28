@@ -1,7 +1,7 @@
 [package]
 name = "did-btcr2"
 version = "0.1.0"
-edition = "2024"
+edition.workspace = true
 rust-version.workspace = true
 license = "MPL-2.0"
 description = "Implementation of DID:BTCR2"
@@ -49,34 +49,34 @@ include = [
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-hex = "0.4"
-onlyerror = "0.1"
+chrono.workspace = true
+hex.workspace = true
+onlyerror.workspace = true
 rand = "0.8"
 
 # JSON processing
-json-patch = "4"
-serde = { version = "1", features = ["derive"] }
+json-patch.workspace = true
+serde = { workspace = true, features = ["derive"] }
 # RFC 8785 canonicalization; the only caller is src/jcs.rs.
 serde_jcs = "0.2"
 # float_roundtrip: parse every float to the correctly rounded double. Hashes must match other
 # implementations, and RFC 8785 writes the parsed double, so a float one ULP off changes the hash.
 # serde_jcs enables it today; declaring it keeps it if the canonicalizer changes.
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 # Stack formatting of numbers for the document size bound; the same crate serde_jcs writes every number with.
 ryu-js = { version = "0.2", default-features = false }
-base64 = "0.22"
+base64.workspace = true
 
 # Cryptography
 # Multikey base58-btc (src/key.rs). Decodes into a caller's buffer, so a long text is refused while it decodes.
 bs58 = "0.5.1"
 multibase = "0.9"
-secp256k1 = { version = "0.27", features = ["rand"] }
-sha2 = "0.10"
+secp256k1 = { workspace = true, features = ["rand"] }
+sha2.workspace = true
 
 # Bitcoin
 bech32-rust = { version = "0.1.0", path = "vendor/bech32-rust" }
-esploda = "0.2"
+esploda.workspace = true
 
 # ZCAP
 urlencoding = "2"
@@ -89,7 +89,7 @@ urlencoding = "2"
 # does NOT re-expose a `bitcoin/bitcoinconsensus` passthrough feature, so this
 # direct dev-dependency is the supported path; it resolves to the same
 # `bitcoin` lock entry as `esploda::bitcoin`.
-bitcoin = { version = "0.30", features = ["bitcoinconsensus"] }
+bitcoin = { workspace = true, features = ["bitcoinconsensus"] }
 
 [features]
 # Test support only, outside semver: test trees, builders and fixture helpers
@@ -112,4 +112,31 @@ members = [
 exclude = ["vendor/bech32-rust"]
 
 [workspace.package]
+edition = "2024"
 rust-version = "1.88"
+
+# A dependency that two or more manifests name is declared here, with the
+# features every user takes. A member adds its own features beside
+# `workspace = true`.
+[workspace.dependencies]
+base64 = "0.22"
+bitcoin = "0.30"
+# No default features here: a member cannot turn them off when this entry
+# leaves them on.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+did-btcr2 = { path = "." }
+did-btcr2-client = { path = "crates/did-btcr2-client" }
+error-iter = "0.4"
+esploda = "0.2"
+flate2 = "1"
+hex = "0.4"
+http = "1"
+json-patch = "4"
+onlyargs = "0.2"
+onlyerror = "0.1"
+secp256k1 = "0.27"
+serde = "1"
+serde_json = "1"
+sha2 = "0.10"
+tiny_http = "0.12"
+ureq = "3"

@@ -4,7 +4,7 @@
 //! Not public API and outside semver. The module is compiled only under
 //! `cfg(test)` or the `test-support` feature, and it is hidden from the docs.
 //! A workspace member turns the feature on only from its `[dev-dependencies]`
-//! (`did-btcr2 = { path = "../..", features = ["test-support"] }`); the test
+//! (`did-btcr2 = { workspace = true, features = ["test-support"] }`); the test
 //! `no_workspace_member_turns_on_test_support_outside_its_dev_dependencies`
 //! below fails when any other manifest path turns it on.
 //!
