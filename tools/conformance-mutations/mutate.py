@@ -170,8 +170,10 @@ def find_module(lines, lo, hi, indent, m):
 
 
 def first_file(candidates):
-    """The first candidate that is a file the guard reads, one under src/ or tests/vectors/."""
+    """The first candidate that is a file the guard reads: a .rs file under src/ or
+    tests/vectors/."""
     return next((rel for rel in candidates if rel.startswith(("src/", "tests/vectors/"))
+                 and rel.endswith(".rs")
                  and os.path.isfile(os.path.join(COPY, rel))), None)
 
 

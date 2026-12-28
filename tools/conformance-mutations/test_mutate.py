@@ -145,7 +145,9 @@ try:
     modules = os.path.join(tmp, "modules")
     for name, text in {
         "src/lib.rs": "pub mod m;\nmod gone;\nmod inline {\n    fn other() {}\n}\n\n#[cfg(test)]\n" + PATH % "../tests/vectors/top.rs"
-                      + "pub(crate) mod top;\n" + PATH % "../tests/vectors/none.rs" + "mod gone_path;\n",
+                      + "pub(crate) mod top;\n" + PATH % "../tests/vectors/none.rs" + "mod gone_path;\n"
+                      + PATH % "not_rs.inc" + "mod not_rs;\n",
+        "src/not_rs.inc": TEST,
         # Stale: lib.rs leads elsewhere, declares nothing, or holds an inline module.
         "src/top.rs": "\n\n\n" + TEST + "\nfn stale() {}\n",
         "src/gone_path.rs": TEST,
@@ -190,6 +192,7 @@ try:
         ("m::elsewhere::name", None),
         ("gone::name", None),
         ("gone_path::name", None),
+        ("not_rs::name", None),
         ("top::stale", None),
         ("undeclared::name", None),
         ("undeclared_dir::name", None),
