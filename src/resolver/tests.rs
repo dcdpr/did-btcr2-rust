@@ -1,16 +1,25 @@
 //! The resolver's tests, by topic, and the helpers the topics share.
 
+use super::signals::txid_display_key;
 use super::*;
-use crate::document::Document;
+use crate::aggregate::{CasAnnouncement, CasAnnouncementError};
+use crate::canonical_hash::CanonicalHash as _;
+use crate::document::{AnnouncingBlock, Document};
 use crate::error::{ErrorCode, assert_keeps_cause};
+use crate::limits::{
+    LimitBreach, MAX_ANNOUNCEMENT_BYTES, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_DEPTH,
+    UPDATE_TEXT_EXTRA_DEPTH, text_depth_breach,
+};
 use crate::smt::{SmtProof, SmtVerifyError};
 use crate::test_support::smt::{
     COHORT_SEEDS, HONEST_NONCE, HONEST_UPDATE_ID, QGPAKAW4_DID, Tree, external_did, honest_cohort,
     non_canonical_base64url, update_id_only_rewrite, with_pad_bit_id, with_proof_member,
 };
 use crate::test_vectors::{CasStore, ChainFixture, read_chain_fixture, read_vendor_copy};
-use crate::update::Update;
-use std::collections::BTreeMap;
+use crate::update::{UnsecuredUpdate, Update};
+use esploda::bitcoin::hashes::Hash as _;
+use sha2::Digest as _;
+use std::collections::{BTreeMap, BTreeSet};
 
 mod beacon_requests;
 mod beacon_scan;
