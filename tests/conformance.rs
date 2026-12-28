@@ -780,7 +780,7 @@ const CURATED: &[ConformanceRow] = &[
                 "smt::tests::a_verified_proof_announces_its_decoded_update_id_or_none",
                 "smt::tests::a_proof_built_over_the_nonce_text_bytes_fails_verification",
                 "resolver::tests::an_smt_proof_with_an_update_id_announces_the_decoded_update_id",
-                "resolver::tests::op_vectors_resolve_matches_output",
+                "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
@@ -815,7 +815,7 @@ const CURATED: &[ConformanceRow] = &[
                 "smt::tests::hashes_entries_and_collapsed_bits_not_numbering_256_fail_verification",
                 "smt::tests::an_uncollapsed_cached_zero_fails_verification",
                 "resolver::tests::an_smt_proof_that_does_not_verify_is_invalid_signal_data",
-                "resolver::tests::op_vectors_resolve_matches_output",
+                "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
                 errors: &[
@@ -875,7 +875,7 @@ const CURATED: &[ConformanceRow] = &[
                 "smt::tests::the_spec_example_trees_rebuild_to_their_proof_ids",
                 "smt::tests::the_spec_example_proofs_parse_to_their_decoded_bytes",
                 "smt::tests::a_proof_built_over_the_nonce_text_bytes_fails_verification",
-                "resolver::tests::op_vectors_resolve_matches_output",
+                "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
@@ -1105,7 +1105,7 @@ const CURATED: &[ConformanceRow] = &[
                 "resolver::tests::an_smt_beacon_is_requested_like_a_singleton_beacon",
                 "resolver::tests::an_smt_signal_whose_proof_and_update_are_in_the_sidecar_resolves_without_content",
                 "resolver::tests::an_smt_beacon_an_update_adds_is_scanned_and_its_signal_applies",
-                "resolver::tests::op_vectors_resolve_matches_output",
+                "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::NotARejection,
         },
@@ -1456,7 +1456,7 @@ const CURATED: &[ConformanceRow] = &[
                 "resolver::tests::an_smt_root_with_no_proof_is_missing_update_data",
                 "resolver::tests::a_proof_whose_id_is_not_32_bytes_never_matches_a_root",
                 "resolver::tests::an_smt_signal_with_no_proof_in_the_sidecar_is_missing_update_data_without_a_content_round",
-                "resolver::tests::op_vectors_resolve_matches_output",
+                "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
@@ -1488,7 +1488,7 @@ const CURATED: &[ConformanceRow] = &[
             tests: &[
                 "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
                 "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
-                "resolver::tests::op_vectors_resolve_matches_output",
+                "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
                 errors: &[
@@ -1524,7 +1524,7 @@ const CURATED: &[ConformanceRow] = &[
             tests: &[
                 "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
                 "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
-                "resolver::tests::op_vectors_resolve_matches_output",
+                "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
                 errors: &[
@@ -1566,7 +1566,7 @@ const CURATED: &[ConformanceRow] = &[
                 "smt::tests::bit_at_counts_from_the_most_significant_bit_of_the_first_byte",
                 "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
                 "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
-                "resolver::tests::op_vectors_resolve_matches_output",
+                "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
                 errors: &[
@@ -1615,7 +1615,7 @@ const CURATED: &[ConformanceRow] = &[
                 "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
                 "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
                 "smt::tests::an_uncollapsed_cached_zero_fails_verification",
-                "resolver::tests::op_vectors_resolve_matches_output",
+                "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
                 errors: &[
@@ -1756,7 +1756,7 @@ const CURATED: &[ConformanceRow] = &[
                 "resolver::tests::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content",
                 "resolver::tests::an_announcement_and_its_update_only_in_content_take_two_content_rounds",
                 "resolver::tests::an_announcement_entry_is_compared_with_the_update_json_document_hash",
-                "resolver::tests::op_vectors_resolve_matches_output",
+                "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
@@ -1909,7 +1909,7 @@ const CURATED: &[ConformanceRow] = &[
                 "document::tests::deterministically_generate",
                 "identifier::tests::test_encode_decode_key_based",
                 "identifier::pinned_key_based_spec_example_tests::key_based_spec_example_encodes_from_the_generator_point",
-                "resolver::tests::op_vectors_create_derives_expected_did",
+                "resolver::tests::vectors::derivation::op_vectors_create_derives_expected_did",
             ],
             rejection: Rejection::NotARejection,
         },
@@ -2059,7 +2059,7 @@ const CURATED: &[ConformanceRow] = &[
                 "resolver::tests::an_smt_proof_whose_id_does_not_decode_is_ignored",
                 "resolver::tests::an_smt_root_whose_proofs_were_ignored_counts_them",
                 "resolver::tests::an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof",
-                "resolver::tests::op_vectors_resolve_matches_output",
+                "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::NotARejection,
         },
@@ -2187,7 +2187,7 @@ const CURATED: &[ConformanceRow] = &[
                 "resolver::tests::an_answered_smt_named_update_not_in_jcs_form_is_invalid_did_update",
                 "resolver::tests::an_smt_signal_whose_update_is_only_in_content_takes_one_content_round",
                 "resolver::tests::an_smt_signal_whose_proof_and_update_are_in_the_sidecar_resolves_without_content",
-                "resolver::tests::op_vectors_resolve_matches_output",
+                "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
                 errors: &[
@@ -2327,7 +2327,7 @@ const CURATED: &[ConformanceRow] = &[
                 "update::tests::unsigned_update_has_four_contexts",
                 "update::tests::unsigned_update_field_set",
                 "update::tests::unsigned_update_hashes_are_base64url_no_pad",
-                "resolver::tests::op_vectors_update_signs_to_expected_hashes",
+                "resolver::tests::vectors::update_rows::op_vectors_update_signs_to_expected_hashes",
             ],
             rejection: Rejection::NotARejection,
         },
@@ -2519,7 +2519,7 @@ const CURATED: &[ConformanceRow] = &[
                 "resolver::tests::content_whose_raw_hash_differs_is_not_used",
                 "resolver::tests::cas_content_under_another_hash_is_missing_update_data",
                 "document::tests::a_supplied_genesis_whose_raw_hash_differs_is_missing_genesis_document",
-                "resolver::tests::op_vectors_resolve_matches_output",
+                "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::NotARejection,
         },
