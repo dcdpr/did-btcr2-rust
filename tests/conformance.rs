@@ -779,7 +779,7 @@ const CURATED: &[ConformanceRow] = &[
                 "smt::tests::the_spec_example_proof_without_nonce_or_update_id_verifies",
                 "smt::tests::a_verified_proof_announces_its_decoded_update_id_or_none",
                 "smt::tests::a_proof_built_over_the_nonce_text_bytes_fails_verification",
-                "resolver::tests::an_smt_proof_with_an_update_id_announces_the_decoded_update_id",
+                "resolver::tests::smt_proofs::an_smt_proof_with_an_update_id_announces_the_decoded_update_id",
                 "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
@@ -814,7 +814,7 @@ const CURATED: &[ConformanceRow] = &[
                 "smt::tests::a_hashes_entry_that_is_not_32_bytes_fails_verification",
                 "smt::tests::hashes_entries_and_collapsed_bits_not_numbering_256_fail_verification",
                 "smt::tests::an_uncollapsed_cached_zero_fails_verification",
-                "resolver::tests::an_smt_proof_that_does_not_verify_is_invalid_signal_data",
+                "resolver::tests::smt_proofs::an_smt_proof_that_does_not_verify_is_invalid_signal_data",
                 "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
@@ -847,7 +847,7 @@ const CURATED: &[ConformanceRow] = &[
                     (
                         "ErrorCode::InvalidSignalData",
                         &[
-                            "resolver::tests::an_smt_proof_that_does_not_verify_is_invalid_signal_data",
+                            "resolver::tests::smt_proofs::an_smt_proof_that_does_not_verify_is_invalid_signal_data",
                         ],
                     ),
                 ],
@@ -917,25 +917,25 @@ const CURATED: &[ConformanceRow] = &[
         // and a signal without its update is MISSING_UPDATE_DATA.
         status: Status::Covered {
             tests: &[
-                "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-                "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
-                "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
-                "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+                "resolver::tests::versions::unknown_signal_hash_raises_missing_update_data",
+                "resolver::tests::rotation::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+                "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+                "resolver::tests::beacon_scan::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
             ],
             rejection: Rejection::Rejects {
                 errors: &[
                     (
                         "https://btcr2.dev/ns#LATE_PUBLISHING",
                         &[
-                            "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+                            "resolver::tests::rotation::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
                         ],
                     ),
                     (
                         "ErrorCode::MissingUpdateData",
                         &[
-                            "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-                            "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
-                            "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+                            "resolver::tests::versions::unknown_signal_hash_raises_missing_update_data",
+                            "resolver::tests::beacon_scan::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+                            "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
                         ],
                     ),
                 ],
@@ -949,17 +949,17 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "invalidation attacks are where adversaries are able to publish [beacon signals][",
         status: Status::Covered {
             tests: &[
-                "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-                "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
-                "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+                "resolver::tests::versions::unknown_signal_hash_raises_missing_update_data",
+                "resolver::tests::beacon_scan::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+                "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::MissingUpdateData",
                     &[
-                        "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-                        "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
-                        "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+                        "resolver::tests::versions::unknown_signal_hash_raises_missing_update_data",
+                        "resolver::tests::beacon_scan::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+                        "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
                     ],
                 )],
             },
@@ -1042,18 +1042,18 @@ const CURATED: &[ConformanceRow] = &[
         // beacon was introduced is still applied once its turn comes.
         status: Status::Covered {
             tests: &[
-                "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
-                "resolver::tests::a_conflicting_announcement_below_the_current_height_is_not_found",
-                "resolver::tests::find_next_signals_skips_transactions_below_the_current_block_height",
-                "resolver::tests::a_third_party_payment_with_an_unknown_signal_is_not_a_beacon_signal",
-                "resolver::tests::a_third_party_copy_of_a_known_announcement_does_not_set_confirmations",
-                "resolver::tests::a_signal_spending_from_another_beacon_is_not_a_signal_of_this_one",
-                "resolver::tests::a_coinbase_input_does_not_make_a_beacon_signal",
-                "resolver::tests::a_signal_whose_beacon_prevout_was_left_out_is_a_driver_error",
-                "resolver::tests::a_left_out_prevout_beside_a_beacon_prevout_does_not_hide_the_signal",
-                "resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order",
-                "resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
-                "resolver::tests::a_parked_update_below_the_introducing_height_still_applies",
+                "resolver::tests::rotation::a_later_update_at_the_introducing_height_is_found_and_applied",
+                "resolver::tests::rotation::a_conflicting_announcement_below_the_current_height_is_not_found",
+                "resolver::tests::rotation::find_next_signals_skips_transactions_below_the_current_block_height",
+                "resolver::tests::signals::a_third_party_payment_with_an_unknown_signal_is_not_a_beacon_signal",
+                "resolver::tests::signals::a_third_party_copy_of_a_known_announcement_does_not_set_confirmations",
+                "resolver::tests::signals::a_signal_spending_from_another_beacon_is_not_a_signal_of_this_one",
+                "resolver::tests::signals::a_coinbase_input_does_not_make_a_beacon_signal",
+                "resolver::tests::signals::a_signal_whose_beacon_prevout_was_left_out_is_a_driver_error",
+                "resolver::tests::signals::a_left_out_prevout_beside_a_beacon_prevout_does_not_hide_the_signal",
+                "resolver::tests::removed_beacons::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order",
+                "resolver::tests::signals::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
+                "resolver::tests::rotation::a_parked_update_below_the_introducing_height_still_applies",
             ],
             rejection: Rejection::NotARejection,
         },
@@ -1068,10 +1068,10 @@ const CURATED: &[ConformanceRow] = &[
         // removed one is not, and with two beacons in service both are scanned.
         status: Status::Covered {
             tests: &[
-                "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
-                "resolver::tests::a_signal_from_a_removed_beacon_is_ignored",
-                "resolver::tests::a_parked_update_below_the_introducing_height_still_applies",
-                "resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order",
+                "resolver::tests::rotation::a_later_update_at_the_introducing_height_is_found_and_applied",
+                "resolver::tests::removed_beacons::a_signal_from_a_removed_beacon_is_ignored",
+                "resolver::tests::rotation::a_parked_update_below_the_introducing_height_still_applies",
+                "resolver::tests::removed_beacons::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order",
             ],
             rejection: Rejection::NotARejection,
         },
@@ -1097,14 +1097,14 @@ const CURATED: &[ConformanceRow] = &[
         // one or an SMT Beacon is refused.
         status: Status::Covered {
             tests: &[
-                "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
-                "resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
-                "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
-                "resolver::tests::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content",
-                "resolver::tests::a_cas_announcement_with_no_entry_for_the_did_announces_no_update",
-                "resolver::tests::an_smt_beacon_is_requested_like_a_singleton_beacon",
-                "resolver::tests::an_smt_signal_whose_proof_and_update_are_in_the_sidecar_resolves_without_content",
-                "resolver::tests::an_smt_beacon_an_update_adds_is_scanned_and_its_signal_applies",
+                "resolver::tests::rotation::a_later_update_at_the_introducing_height_is_found_and_applied",
+                "resolver::tests::signals::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
+                "resolver::tests::signals::pending_announcement_resolves_to_the_confirmed_version",
+                "resolver::tests::cas_announcements::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content",
+                "resolver::tests::cas_announcements::a_cas_announcement_with_no_entry_for_the_did_announces_no_update",
+                "resolver::tests::beacon_requests::an_smt_beacon_is_requested_like_a_singleton_beacon",
+                "resolver::tests::smt_walk::an_smt_signal_whose_proof_and_update_are_in_the_sidecar_resolves_without_content",
+                "resolver::tests::smt_walk::an_smt_beacon_an_update_adds_is_scanned_and_its_signal_applies",
                 "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::NotARejection,
@@ -1291,15 +1291,15 @@ const CURATED: &[ConformanceRow] = &[
         // compare.
         status: Status::Covered {
             tests: &[
-                "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
-                "resolver::tests::version_time_after_a_skipped_version_is_late_publishing",
+                "resolver::tests::rotation::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+                "resolver::tests::versions::version_time_after_a_skipped_version_is_late_publishing",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "https://btcr2.dev/ns#LATE_PUBLISHING",
                     &[
-                        "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
-                        "resolver::tests::version_time_after_a_skipped_version_is_late_publishing",
+                        "resolver::tests::rotation::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+                        "resolver::tests::versions::version_time_after_a_skipped_version_is_late_publishing",
                     ],
                 )],
             },
@@ -1311,11 +1311,11 @@ const CURATED: &[ConformanceRow] = &[
         keyword: "MUST",
         prefix: "- `sourcehash`: sha-256 hash of the did document that the patch must be applied",
         status: Status::Covered {
-            tests: &["resolver::tests::source_hash_mismatch_raises_invalid_did_update"],
+            tests: &["resolver::tests::versions::source_hash_mismatch_raises_invalid_did_update"],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
-                    &["resolver::tests::source_hash_mismatch_raises_invalid_did_update"],
+                    &["resolver::tests::versions::source_hash_mismatch_raises_invalid_did_update"],
                 )],
             },
         },
@@ -1453,17 +1453,17 @@ const CURATED: &[ConformanceRow] = &[
         // (dcdpr/did-btcr2#410), not refused.
         status: Status::Covered {
             tests: &[
-                "resolver::tests::an_smt_root_with_no_proof_is_missing_update_data",
-                "resolver::tests::a_proof_whose_id_is_not_32_bytes_never_matches_a_root",
-                "resolver::tests::an_smt_signal_with_no_proof_in_the_sidecar_is_missing_update_data_without_a_content_round",
+                "resolver::tests::smt_proofs::an_smt_root_with_no_proof_is_missing_update_data",
+                "resolver::tests::smt_proofs::a_proof_whose_id_is_not_32_bytes_never_matches_a_root",
+                "resolver::tests::smt_walk::an_smt_signal_with_no_proof_in_the_sidecar_is_missing_update_data_without_a_content_round",
                 "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::MissingUpdateData",
                     &[
-                        "resolver::tests::an_smt_root_with_no_proof_is_missing_update_data",
-                        "resolver::tests::an_smt_signal_with_no_proof_in_the_sidecar_is_missing_update_data_without_a_content_round",
+                        "resolver::tests::smt_proofs::an_smt_root_with_no_proof_is_missing_update_data",
+                        "resolver::tests::smt_walk::an_smt_signal_with_no_proof_in_the_sidecar_is_missing_update_data_without_a_content_round",
                     ],
                 )],
             },
@@ -1487,7 +1487,7 @@ const CURATED: &[ConformanceRow] = &[
         status: Status::Covered {
             tests: &[
                 "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-                "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
+                "resolver::tests::smt_proofs::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
                 "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
@@ -1503,7 +1503,7 @@ const CURATED: &[ConformanceRow] = &[
                     (
                         "ErrorCode::InvalidSignalData",
                         &[
-                            "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
+                            "resolver::tests::smt_proofs::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
                         ],
                     ),
                 ],
@@ -1523,7 +1523,7 @@ const CURATED: &[ConformanceRow] = &[
         status: Status::Covered {
             tests: &[
                 "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-                "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
+                "resolver::tests::smt_proofs::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
                 "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
@@ -1535,7 +1535,7 @@ const CURATED: &[ConformanceRow] = &[
                     (
                         "ErrorCode::InvalidSignalData",
                         &[
-                            "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
+                            "resolver::tests::smt_proofs::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
                         ],
                     ),
                 ],
@@ -1565,7 +1565,7 @@ const CURATED: &[ConformanceRow] = &[
                 "smt::tests::an_uncollapsed_cached_zero_fails_verification",
                 "smt::tests::bit_at_counts_from_the_most_significant_bit_of_the_first_byte",
                 "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-                "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
+                "resolver::tests::smt_proofs::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
                 "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
@@ -1591,7 +1591,7 @@ const CURATED: &[ConformanceRow] = &[
                     (
                         "ErrorCode::InvalidSignalData",
                         &[
-                            "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
+                            "resolver::tests::smt_proofs::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
                         ],
                     ),
                 ],
@@ -1613,7 +1613,7 @@ const CURATED: &[ConformanceRow] = &[
         status: Status::Covered {
             tests: &[
                 "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-                "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
+                "resolver::tests::smt_proofs::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
                 "smt::tests::an_uncollapsed_cached_zero_fails_verification",
                 "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
@@ -1630,7 +1630,7 @@ const CURATED: &[ConformanceRow] = &[
                     (
                         "ErrorCode::InvalidSignalData",
                         &[
-                            "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
+                            "resolver::tests::smt_proofs::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
                         ],
                     ),
                 ],
@@ -1732,7 +1732,9 @@ const CURATED: &[ConformanceRow] = &[
         keyword: "MUST",
         prefix: "a **did:btcr2** resolver returning a bare did document must use the media type `",
         status: Status::Covered {
-            tests: &["resolver::tests::content_type_is_application_did_whatever_accept_holds"],
+            tests: &[
+                "resolver::tests::options::content_type_is_application_did_whatever_accept_holds",
+            ],
             rejection: Rejection::NotARejection,
         },
     },
@@ -1753,16 +1755,16 @@ const CURATED: &[ConformanceRow] = &[
         // entry for the DID is ignored.
         status: Status::Covered {
             tests: &[
-                "resolver::tests::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content",
-                "resolver::tests::an_announcement_and_its_update_only_in_content_take_two_content_rounds",
-                "resolver::tests::an_announcement_entry_is_compared_with_the_update_json_document_hash",
+                "resolver::tests::cas_announcements::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content",
+                "resolver::tests::cas_announcements::an_announcement_and_its_update_only_in_content_take_two_content_rounds",
+                "resolver::tests::cas_announcements::an_announcement_entry_is_compared_with_the_update_json_document_hash",
                 "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
                     &[
-                        "resolver::tests::an_announcement_entry_is_compared_with_the_update_json_document_hash",
+                        "resolver::tests::cas_announcements::an_announcement_entry_is_compared_with_the_update_json_document_hash",
                     ],
                 )],
             },
@@ -1938,10 +1940,10 @@ const CURATED: &[ConformanceRow] = &[
         status: Status::Covered {
             tests: &[
                 "document::tests::deactivate_update_round_trip",
-                "resolver::tests::a_deactivated_genesis_document_stops_before_applying_any_update",
-                "resolver::tests::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
-                "resolver::tests::a_matching_duplicate_of_the_deactivating_update_resolves_deactivated",
-                "resolver::tests::an_update_after_deactivation_is_never_applied_or_judged",
+                "resolver::tests::beacon_scan::a_deactivated_genesis_document_stops_before_applying_any_update",
+                "resolver::tests::deactivation::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
+                "resolver::tests::deactivation::a_matching_duplicate_of_the_deactivating_update_resolves_deactivated",
+                "resolver::tests::deactivation::an_update_after_deactivation_is_never_applied_or_judged",
             ],
             rejection: Rejection::NotARejection,
         },
@@ -1976,8 +1978,8 @@ const CURATED: &[ConformanceRow] = &[
                 "identifier::tests::test_invalid_prefix",
                 "identifier::tests::did_syntax_rows_follow_the_did_core_abnf",
                 "identifier::tests::unsupported_method_is_reported_by_name",
-                "resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash",
-                "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
+                "resolver::tests::options::sidecar_lookup_table_keyed_by_jcs_hash",
+                "resolver::tests::signals::pending_announcement_resolves_to_the_confirmed_version",
                 "document::tests::resolve_external_rejects_a_genesis_document_the_did_did_not_commit_to",
             ],
             rejection: Rejection::Rejects {
@@ -2056,9 +2058,9 @@ const CURATED: &[ConformanceRow] = &[
             tests: &[
                 "document::tests::a_proof_whose_id_has_non_zero_pad_bits_is_ignored_and_kept",
                 "smt::tests::a_pad_bit_id_is_reported_whatever_the_other_members_hold",
-                "resolver::tests::an_smt_proof_whose_id_does_not_decode_is_ignored",
-                "resolver::tests::an_smt_root_whose_proofs_were_ignored_counts_them",
-                "resolver::tests::an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof",
+                "resolver::tests::smt_proofs::an_smt_proof_whose_id_does_not_decode_is_ignored",
+                "resolver::tests::smt_proofs::an_smt_root_whose_proofs_were_ignored_counts_them",
+                "resolver::tests::smt_walk::an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof",
                 "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::NotARejection,
@@ -2145,12 +2147,12 @@ const CURATED: &[ConformanceRow] = &[
         // `minConf: 1` while the same transaction confirmed at the tip is.
         status: Status::Covered {
             tests: &[
-                "resolver::tests::signal_below_min_conf_is_skipped_and_at_min_conf_applies",
-                "resolver::tests::min_conf_one_applies_a_one_confirmation_signal",
-                "resolver::tests::unconfirmed_needed_signal_is_skipped",
-                "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
-                "resolver::tests::a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one",
-                "resolver::tests::an_unconfirmed_signal_at_the_tip_is_not_processed_at_min_conf_one",
+                "resolver::tests::confirmations::signal_below_min_conf_is_skipped_and_at_min_conf_applies",
+                "resolver::tests::confirmations::min_conf_one_applies_a_one_confirmation_signal",
+                "resolver::tests::signals::unconfirmed_needed_signal_is_skipped",
+                "resolver::tests::signals::pending_announcement_resolves_to_the_confirmed_version",
+                "resolver::tests::options::a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one",
+                "resolver::tests::confirmations::an_unconfirmed_signal_at_the_tip_is_not_processed_at_min_conf_one",
             ],
             rejection: Rejection::NotARejection,
         },
@@ -2181,12 +2183,12 @@ const CURATED: &[ConformanceRow] = &[
         // 11a and 11b through that comparison.
         status: Status::Covered {
             tests: &[
-                "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
-                "resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash",
-                "resolver::tests::an_answered_update_not_in_jcs_form_is_invalid_did_update",
-                "resolver::tests::an_answered_smt_named_update_not_in_jcs_form_is_invalid_did_update",
-                "resolver::tests::an_smt_signal_whose_update_is_only_in_content_takes_one_content_round",
-                "resolver::tests::an_smt_signal_whose_proof_and_update_are_in_the_sidecar_resolves_without_content",
+                "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+                "resolver::tests::options::sidecar_lookup_table_keyed_by_jcs_hash",
+                "resolver::tests::update_content::an_answered_update_not_in_jcs_form_is_invalid_did_update",
+                "resolver::tests::smt_walk::an_answered_smt_named_update_not_in_jcs_form_is_invalid_did_update",
+                "resolver::tests::smt_walk::an_smt_signal_whose_update_is_only_in_content_takes_one_content_round",
+                "resolver::tests::smt_walk::an_smt_signal_whose_proof_and_update_are_in_the_sidecar_resolves_without_content",
                 "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
@@ -2194,14 +2196,14 @@ const CURATED: &[ConformanceRow] = &[
                     (
                         "ErrorCode::MissingUpdateData",
                         &[
-                            "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+                            "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
                         ],
                     ),
                     (
                         "ErrorCode::InvalidDidUpdate",
                         &[
-                            "resolver::tests::an_answered_update_not_in_jcs_form_is_invalid_did_update",
-                            "resolver::tests::an_answered_smt_named_update_not_in_jcs_form_is_invalid_did_update",
+                            "resolver::tests::update_content::an_answered_update_not_in_jcs_form_is_invalid_did_update",
+                            "resolver::tests::smt_walk::an_answered_smt_named_update_not_in_jcs_form_is_invalid_did_update",
                         ],
                     ),
                 ],
@@ -2218,15 +2220,15 @@ const CURATED: &[ConformanceRow] = &[
         // type.
         status: Status::Covered {
             tests: &[
-                "resolver::tests::version_time_after_a_skipped_version_is_late_publishing",
-                "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+                "resolver::tests::versions::version_time_after_a_skipped_version_is_late_publishing",
+                "resolver::tests::rotation::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "https://btcr2.dev/ns#LATE_PUBLISHING",
                     &[
-                        "resolver::tests::version_time_after_a_skipped_version_is_late_publishing",
-                        "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+                        "resolver::tests::versions::version_time_after_a_skipped_version_is_late_publishing",
+                        "resolver::tests::rotation::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
                     ],
                 )],
             },
@@ -2443,17 +2445,17 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "if some data is needed but not available, the did method must not allow did reso",
         status: Status::Covered {
             tests: &[
-                "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-                "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
-                "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+                "resolver::tests::versions::unknown_signal_hash_raises_missing_update_data",
+                "resolver::tests::beacon_scan::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+                "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::MissingUpdateData",
                     &[
-                        "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-                        "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
-                        "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+                        "resolver::tests::versions::unknown_signal_hash_raises_missing_update_data",
+                        "resolver::tests::beacon_scan::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+                        "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
                     ],
                 )],
             },
@@ -2474,18 +2476,18 @@ const CURATED: &[ConformanceRow] = &[
         status: Status::Covered {
             tests: &[
                 "update::tests::confirm_duplicate_in_range_mismatch_is_late_publishing",
-                "resolver::tests::minted_fork_raises_late_publishing",
-                "resolver::tests::a_conflicting_announcement_at_the_introducing_height_is_late_publishing",
-                "resolver::tests::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
+                "resolver::tests::minted::minted_fork_raises_late_publishing",
+                "resolver::tests::rotation::a_conflicting_announcement_at_the_introducing_height_is_late_publishing",
+                "resolver::tests::deactivation::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "https://btcr2.dev/ns#LATE_PUBLISHING",
                     &[
                         "update::tests::confirm_duplicate_in_range_mismatch_is_late_publishing",
-                        "resolver::tests::minted_fork_raises_late_publishing",
-                        "resolver::tests::a_conflicting_announcement_at_the_introducing_height_is_late_publishing",
-                        "resolver::tests::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
+                        "resolver::tests::minted::minted_fork_raises_late_publishing",
+                        "resolver::tests::rotation::a_conflicting_announcement_at_the_introducing_height_is_late_publishing",
+                        "resolver::tests::deactivation::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
                     ],
                 )],
             },
@@ -2516,8 +2518,8 @@ const CURATED: &[ConformanceRow] = &[
         // of the CAS test vectors, through the same check.
         status: Status::Covered {
             tests: &[
-                "resolver::tests::content_whose_raw_hash_differs_is_not_used",
-                "resolver::tests::cas_content_under_another_hash_is_missing_update_data",
+                "resolver::tests::update_content::content_whose_raw_hash_differs_is_not_used",
+                "resolver::tests::cas_announcements::cas_content_under_another_hash_is_missing_update_data",
                 "document::tests::a_supplied_genesis_whose_raw_hash_differs_is_missing_genesis_document",
                 "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
@@ -4482,7 +4484,7 @@ fn check_citation_resolves_against_the_crate_source() {
     assert!(
         check_citation(
             src,
-            "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied"
+            "resolver::tests::rotation::a_later_update_at_the_introducing_height_is_found_and_applied"
         )
         .is_ok()
     );
@@ -4493,7 +4495,7 @@ fn check_citation_resolves_against_the_crate_source() {
 #[test]
 fn citation_problems_names_the_row_and_the_bad_citation() {
     const GOOD: &str =
-        "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied";
+        "resolver::tests::rotation::a_later_update_at_the_introducing_height_is_found_and_applied";
     const BOGUS: &str = "resolver::tests::a_test_that_was_renamed_away";
     let rows = [
         ConformanceRow {
@@ -4546,7 +4548,7 @@ fn citation_problems_names_the_row_and_the_bad_citation() {
 #[test]
 fn citation_problems_flags_a_partial_row_without_tests_or_missing_clause() {
     const GOOD: &str =
-        "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied";
+        "resolver::tests::rotation::a_later_update_at_the_introducing_height_is_found_and_applied";
     let rows = [
         ConformanceRow {
             id: "synthetic.md:partial-without-tests",
