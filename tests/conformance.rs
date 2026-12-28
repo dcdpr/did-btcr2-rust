@@ -1155,7 +1155,7 @@ const CURATED: &[ConformanceRow] = &[
                 "update::tests::unsigned_update_hashes_are_base64url_no_pad",
                 "identifier::sha256_hash_serde_tests::sha256_hash_round_trips_as_base64url_no_pad",
                 "identifier::sha256_hash_serde_tests::sha256_hash_serializes_with_the_url_safe_alphabet",
-                "document::tests::golden_signed_update_bytes",
+                "document::tests::update_format::golden_signed_update_bytes",
             ],
             rejection: Rejection::NotARejection,
         },
@@ -1169,43 +1169,43 @@ const CURATED: &[ConformanceRow] = &[
         // context first, later entries strings or embedded context maps.
         status: Status::Covered {
             tests: &[
-                "document::tests::missing_or_null_context_is_rejected",
-                "document::tests::missing_top_level_id_is_rejected",
-                "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
-                "document::tests::a_context_whose_first_entry_is_not_did_core_is_rejected",
-                "document::tests::a_context_without_the_btcr2_url_is_rejected",
-                "document::tests::a_context_entry_that_is_neither_a_string_nor_an_object_is_rejected",
-                "document::tests::an_update_removing_the_btcr2_context_is_invalid_did_update",
+                "document::tests::parsing::missing_or_null_context_is_rejected",
+                "document::tests::parsing::missing_top_level_id_is_rejected",
+                "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+                "document::tests::parsing::a_context_whose_first_entry_is_not_did_core_is_rejected",
+                "document::tests::parsing::a_context_without_the_btcr2_url_is_rejected",
+                "document::tests::parsing::a_context_entry_that_is_neither_a_string_nor_an_object_is_rejected",
+                "document::tests::parsing::an_update_removing_the_btcr2_context_is_invalid_did_update",
             ],
             rejection: Rejection::Rejects {
                 errors: &[
                     (
                         "JsonMissingKey",
                         &[
-                            "document::tests::missing_or_null_context_is_rejected",
-                            "document::tests::missing_top_level_id_is_rejected",
+                            "document::tests::parsing::missing_or_null_context_is_rejected",
+                            "document::tests::parsing::missing_top_level_id_is_rejected",
                         ],
                     ),
                     (
                         "ContextFirstEntry",
                         &[
-                            "document::tests::a_context_whose_first_entry_is_not_did_core_is_rejected",
+                            "document::tests::parsing::a_context_whose_first_entry_is_not_did_core_is_rejected",
                         ],
                     ),
                     (
                         "ContextMissingBtcr2",
-                        &["document::tests::a_context_without_the_btcr2_url_is_rejected"],
+                        &["document::tests::parsing::a_context_without_the_btcr2_url_is_rejected"],
                     ),
                     (
                         "ContextEntryType",
                         &[
-                            "document::tests::a_context_entry_that_is_neither_a_string_nor_an_object_is_rejected",
+                            "document::tests::parsing::a_context_entry_that_is_neither_a_string_nor_an_object_is_rejected",
                         ],
                     ),
                     (
                         "ErrorCode::InvalidDidUpdate",
                         &[
-                            "document::tests::an_update_removing_the_btcr2_context_is_invalid_did_update",
+                            "document::tests::parsing::an_update_removing_the_btcr2_context_is_invalid_did_update",
                         ],
                     ),
                 ],
@@ -1218,7 +1218,9 @@ const CURATED: &[ConformanceRow] = &[
         keyword: "MUST",
         prefix: "verification method references in this document may be relative did urls. did co",
         status: Status::Covered {
-            tests: &["document::tests::apply_update_resolves_relative_did_url"],
+            tests: &[
+                "document::tests::verification_methods::apply_update_resolves_relative_did_url",
+            ],
             rejection: Rejection::NotARejection,
         },
     },
@@ -1233,8 +1235,8 @@ const CURATED: &[ConformanceRow] = &[
         // RFC 8785 vectors pin the canonicalization itself.
         status: Status::Covered {
             tests: &[
-                "document::tests::golden_cross_implementation_signed_update_bytes",
-                "document::tests::target_hash_is_the_jcs_hash_of_a_document_with_a_float_and_a_non_bmp_key",
+                "document::tests::update_format::golden_cross_implementation_signed_update_bytes",
+                "document::tests::update_format::target_hash_is_the_jcs_hash_of_a_document_with_a_float_and_a_non_bmp_key",
                 "jcs::tests::rfc8785_vectors_canonicalize_byte_exactly",
             ],
             rejection: Rejection::NotARejection,
@@ -1247,13 +1249,13 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "- `@context`: a context array. it must contain exactly the following context url",
         status: Status::Covered {
             tests: &[
-                "document::tests::apply_update_rejects_unpinned_context",
+                "document::tests::update_proofs::apply_update_rejects_unpinned_context",
                 "update::tests::unsigned_update_has_four_contexts",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
-                    &["document::tests::apply_update_rejects_unpinned_context"],
+                    &["document::tests::update_proofs::apply_update_rejects_unpinned_context"],
                 )],
             },
         },
@@ -1268,13 +1270,13 @@ const CURATED: &[ConformanceRow] = &[
         // string `type` or `controller`.
         status: Status::Covered {
             tests: &[
-                "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
+                "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
                     &[
-                        "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
+                        "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
                     ],
                 )],
             },
@@ -1329,14 +1331,14 @@ const CURATED: &[ConformanceRow] = &[
         // refuses an update whose patched document does not hash to it.
         status: Status::Covered {
             tests: &[
-                "document::tests::construct_signed_update_round_trips",
-                "document::tests::apply_update_failure_after_patch_leaves_document_unchanged",
+                "document::tests::signed_updates::construct_signed_update_round_trips",
+                "document::tests::update_proofs::apply_update_failure_after_patch_leaves_document_unchanged",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
                     &[
-                        "document::tests::apply_update_failure_after_patch_leaves_document_unchanged",
+                        "document::tests::update_proofs::apply_update_failure_after_patch_leaves_document_unchanged",
                     ],
                 )],
             },
@@ -1349,8 +1351,8 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "the following properties must be included in the data integrity config:",
         status: Status::Partial {
             tests: &[
-                "document::tests::data_integrity_config_shape",
-                "document::tests::data_integrity_config_is_the_full_literal",
+                "document::tests::update_format::data_integrity_config_shape",
+                "document::tests::update_format::data_integrity_config_is_the_full_literal",
             ],
             missing: "`invocationTarget`, the DID: `construct_signed_update` writes the other seven \
                  members and not this one (did-btcr2#379; the Gap row \
@@ -1364,11 +1366,13 @@ const CURATED: &[ConformanceRow] = &[
         keyword: "MUST",
         prefix: "- `@context`: a context array. it must contain the same context urls, in the sam",
         status: Status::Covered {
-            tests: &["document::tests::apply_update_rejects_proof_context_mismatch"],
+            tests: &["document::tests::update_proofs::apply_update_rejects_proof_context_mismatch"],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
-                    &["document::tests::apply_update_rejects_proof_context_mismatch"],
+                    &[
+                        "document::tests::update_proofs::apply_update_rejects_proof_context_mismatch",
+                    ],
                 )],
             },
         },
@@ -1380,13 +1384,15 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "string must be set to `\"write\"`.",
         status: Status::Covered {
             tests: &[
-                "document::tests::data_integrity_config_shape",
-                "document::tests::apply_update_rejects_non_write_capability_action",
+                "document::tests::update_format::data_integrity_config_shape",
+                "document::tests::update_proofs::apply_update_rejects_non_write_capability_action",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
-                    &["document::tests::apply_update_rejects_non_write_capability_action"],
+                    &[
+                        "document::tests::update_proofs::apply_update_rejects_non_write_capability_action",
+                    ],
                 )],
             },
         },
@@ -1401,18 +1407,18 @@ const CURATED: &[ConformanceRow] = &[
         // proof that does not verify.
         status: Status::Covered {
             tests: &[
-                "document::tests::construct_signed_update_round_trips",
-                "document::tests::apply_update_rejects_non_capability_invocation_proof_purpose",
-                "document::tests::apply_update_rejects_foreign_root_capability",
-                "document::tests::apply_update_bad_proof_surfaces_invalid_did_update",
+                "document::tests::signed_updates::construct_signed_update_round_trips",
+                "document::tests::update_proofs::apply_update_rejects_non_capability_invocation_proof_purpose",
+                "document::tests::update_proofs::apply_update_rejects_foreign_root_capability",
+                "document::tests::update_proofs::apply_update_bad_proof_surfaces_invalid_did_update",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
                     &[
-                        "document::tests::apply_update_rejects_non_capability_invocation_proof_purpose",
-                        "document::tests::apply_update_rejects_foreign_root_capability",
-                        "document::tests::apply_update_bad_proof_surfaces_invalid_did_update",
+                        "document::tests::update_proofs::apply_update_rejects_non_capability_invocation_proof_purpose",
+                        "document::tests::update_proofs::apply_update_rejects_foreign_root_capability",
+                        "document::tests::update_proofs::apply_update_bad_proof_surfaces_invalid_did_update",
                     ],
                 )],
             },
@@ -1428,7 +1434,7 @@ const CURATED: &[ConformanceRow] = &[
         // the signing key, so a signature over other bytes is caught.
         status: Status::Covered {
             tests: &[
-                "document::tests::proof_value_is_base58btc_64_bytes",
+                "document::tests::update_format::proof_value_is_base58btc_64_bytes",
                 "cryptosuite::tests::verify_proof_round_trips_locally_signed",
                 "cryptosuite::tests::test_bip340_sign_verify_round_trip",
             ],
@@ -1711,16 +1717,16 @@ const CURATED: &[ConformanceRow] = &[
         // are refused as INVALID_OPTIONS.
         status: Status::Covered {
             tests: &[
-                "document::tests::sidecar_data_is_an_object_not_an_array",
-                "document::tests::a_null_sidecar_member_is_invalid_options",
-                "document::tests::a_sidecar_array_member_must_be_an_array",
+                "document::tests::sidecar::sidecar_data_is_an_object_not_an_array",
+                "document::tests::sidecar::a_null_sidecar_member_is_invalid_options",
+                "document::tests::sidecar::a_sidecar_array_member_must_be_an_array",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidOptions",
                     &[
-                        "document::tests::a_null_sidecar_member_is_invalid_options",
-                        "document::tests::a_sidecar_array_member_must_be_an_array",
+                        "document::tests::sidecar::a_null_sidecar_member_is_invalid_options",
+                        "document::tests::sidecar::a_sidecar_array_member_must_be_an_array",
                     ],
                 )],
             },
@@ -1805,7 +1811,7 @@ const CURATED: &[ConformanceRow] = &[
         status: Status::Covered {
             tests: &[
                 "zcap::tests::derive_root_capability_of_a_known_did_is_the_known_urn",
-                "document::tests::golden_signed_update_bytes",
+                "document::tests::update_format::golden_signed_update_bytes",
             ],
             rejection: Rejection::NotARejection,
         },
@@ -1908,7 +1914,7 @@ const CURATED: &[ConformanceRow] = &[
         // vectors derive their expected DIDs from their keys.
         status: Status::Covered {
             tests: &[
-                "document::tests::deterministically_generate",
+                "document::tests::genesis::deterministically_generate",
                 "identifier::tests::test_encode_decode_key_based",
                 "identifier::pinned_key_based_spec_example_tests::key_based_spec_example_encodes_from_the_generator_point",
                 "resolver::tests::vectors::derivation::op_vectors_create_derives_expected_did",
@@ -1922,7 +1928,7 @@ const CURATED: &[ConformanceRow] = &[
         keyword: "MUST",
         prefix: "a [genesis document] can be used as the [genesis bytes], but must be hashed",
         status: Status::Covered {
-            tests: &["document::tests::test_from_external_intermediate"],
+            tests: &["document::tests::parsing::test_from_external_intermediate"],
             rejection: Rejection::NotARejection,
         },
     },
@@ -1939,7 +1945,7 @@ const CURATED: &[ConformanceRow] = &[
         // still reports a conflicting duplicate of the deactivating update.
         status: Status::Covered {
             tests: &[
-                "document::tests::deactivate_update_round_trip",
+                "document::tests::signed_updates::deactivate_update_round_trip",
                 "resolver::tests::beacon_scan::a_deactivated_genesis_document_stops_before_applying_any_update",
                 "resolver::tests::deactivation::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
                 "resolver::tests::deactivation::a_matching_duplicate_of_the_deactivating_update_resolves_deactivated",
@@ -1968,9 +1974,9 @@ const CURATED: &[ConformanceRow] = &[
         // preconditions of this implementation, not steps of the
         // specification; a sidecar genesis document is still judged first.
         // Ordering tests:
-        // `document::tests::a_pending_genesis_without_a_chain_tip_is_invalid_options`,
-        // `document::tests::a_pending_genesis_without_an_esplora_url_is_invalid_options`,
-        // `document::tests::a_sidecar_genesis_is_judged_before_the_options`.
+        // `document::tests::supplied_genesis::a_pending_genesis_without_a_chain_tip_is_invalid_options`,
+        // `document::tests::supplied_genesis::a_pending_genesis_without_an_esplora_url_is_invalid_options`,
+        // `document::tests::supplied_genesis::a_sidecar_genesis_is_judged_before_the_options`.
         status: Status::Covered {
             tests: &[
                 "error::tests::suite_inputs_split_into_invalid_did_and_method_not_supported",
@@ -1980,7 +1986,7 @@ const CURATED: &[ConformanceRow] = &[
                 "identifier::tests::unsupported_method_is_reported_by_name",
                 "resolver::tests::options::sidecar_lookup_table_keyed_by_jcs_hash",
                 "resolver::tests::signals::pending_announcement_resolves_to_the_confirmed_version",
-                "document::tests::resolve_external_rejects_a_genesis_document_the_did_did_not_commit_to",
+                "document::tests::genesis::resolve_external_rejects_a_genesis_document_the_did_did_not_commit_to",
             ],
             rejection: Rejection::Rejects {
                 errors: &[
@@ -2056,7 +2062,7 @@ const CURATED: &[ConformanceRow] = &[
         // the SMT test vectors and the unit tests show the ignore.
         status: Status::Covered {
             tests: &[
-                "document::tests::a_proof_whose_id_has_non_zero_pad_bits_is_ignored_and_kept",
+                "document::tests::sidecar::a_proof_whose_id_has_non_zero_pad_bits_is_ignored_and_kept",
                 "smt::tests::a_pad_bit_id_is_reported_whatever_the_other_members_hold",
                 "resolver::tests::smt_proofs::an_smt_proof_whose_id_does_not_decode_is_ignored",
                 "resolver::tests::smt_proofs::an_smt_root_whose_proofs_were_ignored_counts_them",
@@ -2086,23 +2092,23 @@ const CURATED: &[ConformanceRow] = &[
         // the sidecar's initial-document shortcut.
         status: Status::Covered {
             tests: &[
-                "document::tests::test_from_external_intermediate",
-                "document::tests::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one",
-                "document::tests::a_genesis_number_is_resolved_in_its_rfc_8785_spelling",
-                "document::tests::a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content",
-                "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
-                "document::tests::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
-                "document::tests::an_escaped_placeholder_key_that_collides_with_the_did_is_refused",
-                "document::tests::sidecar_initial_validation_refuses_an_initial_document_whose_id_is_another_did",
+                "document::tests::parsing::test_from_external_intermediate",
+                "document::tests::genesis::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one",
+                "document::tests::supplied_genesis::a_genesis_number_is_resolved_in_its_rfc_8785_spelling",
+                "document::tests::supplied_genesis::a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content",
+                "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+                "document::tests::genesis::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
+                "document::tests::genesis::an_escaped_placeholder_key_that_collides_with_the_did_is_refused",
+                "document::tests::genesis::sidecar_initial_validation_refuses_an_initial_document_whose_id_is_another_did",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidDocument",
                     &[
-                        "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
-                        "document::tests::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
-                        "document::tests::an_escaped_placeholder_key_that_collides_with_the_did_is_refused",
-                        "document::tests::sidecar_initial_validation_refuses_an_initial_document_whose_id_is_another_did",
+                        "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+                        "document::tests::genesis::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
+                        "document::tests::genesis::an_escaped_placeholder_key_that_collides_with_the_did_is_refused",
+                        "document::tests::genesis::sidecar_initial_validation_refuses_an_initial_document_whose_id_is_another_did",
                     ],
                 )],
             },
@@ -2119,8 +2125,8 @@ const CURATED: &[ConformanceRow] = &[
         // accessors.
         status: Status::Covered {
             tests: &[
-                "document::tests::beacons_accessor",
-                "document::tests::the_spec_example_key_based_did_renders_the_spec_initial_document",
+                "document::tests::beacons::beacons_accessor",
+                "document::tests::beacons::the_spec_example_key_based_did_renders_the_spec_initial_document",
             ],
             rejection: Rejection::NotARejection,
         },
@@ -2131,7 +2137,7 @@ const CURATED: &[ConformanceRow] = &[
         keyword: "MUST",
         prefix: "parse the rendered template as json to form `current_document`. the resulting [d",
         status: Status::Covered {
-            tests: &["document::tests::deterministically_generate"],
+            tests: &["document::tests::genesis::deterministically_generate"],
             rejection: Rejection::NotARejection,
         },
     },
@@ -2241,16 +2247,16 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "the resolver must find the entry of `current_document.capabilityinvocation` that",
         status: Status::Covered {
             tests: &[
-                "document::tests::apply_update_accepts_embedded_capability_invocation",
-                "document::tests::apply_update_rejects_vm_not_in_capability_invocation",
-                "document::tests::apply_update_rejects_embedded_object_with_foreign_id",
+                "document::tests::verification_methods::apply_update_accepts_embedded_capability_invocation",
+                "document::tests::signed_updates::apply_update_rejects_vm_not_in_capability_invocation",
+                "document::tests::verification_methods::apply_update_rejects_embedded_object_with_foreign_id",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
                     &[
-                        "document::tests::apply_update_rejects_vm_not_in_capability_invocation",
-                        "document::tests::apply_update_rejects_embedded_object_with_foreign_id",
+                        "document::tests::signed_updates::apply_update_rejects_vm_not_in_capability_invocation",
+                        "document::tests::verification_methods::apply_update_rejects_embedded_object_with_foreign_id",
                     ],
                 )],
             },
@@ -2267,17 +2273,17 @@ const CURATED: &[ConformanceRow] = &[
         // conformant document.
         status: Status::Covered {
             tests: &[
-                "document::tests::construct_signed_update_rejects_failing_patch",
-                "document::tests::update_rejects_id_change",
-                "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
+                "document::tests::signed_updates::construct_signed_update_rejects_failing_patch",
+                "document::tests::signed_updates::update_rejects_id_change",
+                "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
                     &[
-                        "document::tests::construct_signed_update_rejects_failing_patch",
-                        "document::tests::update_rejects_id_change",
-                        "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
+                        "document::tests::signed_updates::construct_signed_update_rejects_failing_patch",
+                        "document::tests::signed_updates::update_rejects_id_change",
+                        "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
                     ],
                 )],
             },
@@ -2340,11 +2346,15 @@ const CURATED: &[ConformanceRow] = &[
         keyword: "MUST",
         prefix: "an [`invalid_did_update`] error must be raised if no entry of the `sourcediddocu",
         status: Status::Covered {
-            tests: &["document::tests::update_rejects_vm_not_in_capability_invocation"],
+            tests: &[
+                "document::tests::signed_updates::update_rejects_vm_not_in_capability_invocation",
+            ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
-                    &["document::tests::update_rejects_vm_not_in_capability_invocation"],
+                    &[
+                        "document::tests::signed_updates::update_rejects_vm_not_in_capability_invocation",
+                    ],
                 )],
             },
         },
@@ -2358,15 +2368,15 @@ const CURATED: &[ConformanceRow] = &[
         // no methods and beside another method that carries the same key.
         status: Status::Covered {
             tests: &[
-                "document::tests::construct_signed_update_rejects_reference_to_missing_verification_method",
-                "document::tests::apply_update_rejects_reference_to_missing_verification_method",
+                "document::tests::verification_methods::construct_signed_update_rejects_reference_to_missing_verification_method",
+                "document::tests::verification_methods::apply_update_rejects_reference_to_missing_verification_method",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
                     &[
-                        "document::tests::construct_signed_update_rejects_reference_to_missing_verification_method",
-                        "document::tests::apply_update_rejects_reference_to_missing_verification_method",
+                        "document::tests::verification_methods::construct_signed_update_rejects_reference_to_missing_verification_method",
+                        "document::tests::verification_methods::apply_update_rejects_reference_to_missing_verification_method",
                     ],
                 )],
             },
@@ -2382,23 +2392,23 @@ const CURATED: &[ConformanceRow] = &[
         // controller and its key.
         status: Status::Covered {
             tests: &[
-                "document::tests::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
-                "document::tests::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
-                "document::tests::apply_update_rejects_a_signing_method_controlled_by_another_did",
-                "document::tests::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
-                "document::tests::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
-                "document::tests::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
+                "document::tests::verification_methods::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
+                "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
+                "document::tests::verification_methods::apply_update_rejects_a_signing_method_controlled_by_another_did",
+                "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
+                "document::tests::verification_methods::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
+                "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
                     &[
-                        "document::tests::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
-                        "document::tests::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
-                        "document::tests::apply_update_rejects_a_signing_method_controlled_by_another_did",
-                        "document::tests::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
-                        "document::tests::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
-                        "document::tests::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
+                        "document::tests::verification_methods::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
+                        "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
+                        "document::tests::verification_methods::apply_update_rejects_a_signing_method_controlled_by_another_did",
+                        "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
+                        "document::tests::verification_methods::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
+                        "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
                     ],
                 )],
             },
@@ -2411,8 +2421,8 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "resulting [data integrity config (data structure)] must be conformant to verifia",
         status: Status::Partial {
             tests: &[
-                "document::tests::data_integrity_config_shape",
-                "document::tests::data_integrity_config_is_the_full_literal",
+                "document::tests::update_format::data_integrity_config_shape",
+                "document::tests::update_format::data_integrity_config_is_the_full_literal",
             ],
             missing: "`invocationTarget`, the DID (did-btcr2#379; the Gap row \
                  `data-structures.md:invocation-target-is-the-did`)",
@@ -2520,7 +2530,7 @@ const CURATED: &[ConformanceRow] = &[
             tests: &[
                 "resolver::tests::update_content::content_whose_raw_hash_differs_is_not_used",
                 "resolver::tests::cas_announcements::cas_content_under_another_hash_is_missing_update_data",
-                "document::tests::a_supplied_genesis_whose_raw_hash_differs_is_missing_genesis_document",
+                "document::tests::supplied_genesis::a_supplied_genesis_whose_raw_hash_differs_is_missing_genesis_document",
                 "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::NotARejection,
