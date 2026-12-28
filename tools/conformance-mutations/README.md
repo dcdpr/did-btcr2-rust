@@ -83,8 +83,7 @@ For each mutation of the catalog, `mutate.py`:
    mutation, and the pass goes on);
 2. runs `cargo test -p did-btcr2 --lib --locked -- --exact <the row's cited tests>` in the copy;
 3. classifies each red cited test by its first `panicked at file:line`, against spans computed on the
-   mutated copy with the conformance guard's rules (module descent by exact indent; a fn body ends at
-   the first later line equal to its indent plus `}`):
+   mutated copy with the conformance guard's rules (below):
    - `own`: inside the cited test;
    - `helper`: inside an allowlisted assertion helper (`HELPERS`);
    - `collateral`: anywhere else, with the enclosing fn;
@@ -94,6 +93,21 @@ For each mutation of the catalog, `mutate.py`:
 5. restores the saved bytes, touches the file so cargo rebuilds it, and diffs the copy against the
    real tree; a difference prints the paths and stops the run (exit 2) without recording the
    mutation.
+
+A cited test is found by the rule `tests/conformance.rs` resolves a citation with:
+
+- the top segment is `src/<top>.rs`, else `src/<top>/mod.rs`, else a `mod <top>;` in `src/lib.rs`;
+- each next segment is the first `mod m {` or `mod m;` at the exact item indent. An inline module is
+  descended into; `mod m;` is followed to its file: its `#[path]`, from the directory of the
+  declaring file, else `m.rs` or `m/mod.rs` in the directory of the declaring file's child modules;
+- that directory is the file's own for `lib.rs`, a `mod.rs` or a file reached through `#[path]`, and
+  `<dir>/<stem>` otherwise, plus the name of each inline module around the declaration;
+- only files under `src/` and `tests/vectors/` count. A missing file, and a `#[path]` inside an inline
+  module or in a `cfg_attr`, do not resolve;
+- a fn body ends at the first later line equal to its indent plus `}`.
+
+A panic's file is normalized before it is compared, since a module reached through `#[path]` reports
+`src/../tests/vectors/<file>.rs`.
 
 Every cargo and diff run has a 900 s limit. On expiry the whole process group is killed (a hung test
 binary dies with cargo) and the record says `"timeout": true`. Each record is appended to the results

@@ -94,24 +94,101 @@ def fn_span(lines, start, indent):
     return None
 
 
+def path_attribute(above):
+    """(followed, value) of the #[path = "..."] on the item just below the lines above, by the
+    guard's rule: the attributes are the lines directly above it, comment lines skipped, up
+    to a blank line or a line ending in '}', '{' or ';'. value is None without one. followed
+    is False for a path in a cfg_attr and for a value that is absolute, empty or escaped."""
+    attributes = []
+    for line in reversed(above):
+        line = line.strip()
+        if line.startswith("//"):
+            continue
+        if not line or line.endswith(("}", "{", ";")):
+            break
+        attributes.insert(0, line)
+    for attribute in "".join(attributes).split("#[")[1:]:
+        if attribute.startswith("cfg_attr") and "path" in attribute:
+            return False, None
+        if re.match(r"path\s*=", attribute):
+            value = re.fullmatch(r'path\s*=\s*"([^"\\/][^"\\]*)"\]', attribute)
+            return (True, value.group(1)) if value else (False, None)
+    return True, None
+
+
+def find_module(lines, lo, hi, indent, m):
+    """How the first `mod m {` or `mod m;` at indent in lines[lo:hi] declares m: ("inline",
+    (first body line, closing line)), ("file", its #[path] or None), or None when there is
+    none, its body never closes, or it carries a path the guard refuses."""
+    for i in range(lo, hi):
+        item = item_at(lines[i], indent)
+        if item == f"mod {m} {{":
+            end = next((j for j in range(i + 1, hi) if lines[j] == " " * indent + "}"), None)
+            return None if end is None else ("inline", (i + 1, end))
+        if item == f"mod {m};":
+            followed, path = path_attribute(lines[lo:i])
+            return ("file", path) if followed and (path is None or indent == 0) else None
+    return None
+
+
+def first_file(candidates):
+    """The first candidate that is a file the guard reads, one under src/ or tests/vectors/."""
+    return next((rel for rel in candidates if rel.startswith(("src/", "tests/vectors/"))
+                 and os.path.isfile(os.path.join(COPY, rel))), None)
+
+
+def module_file(m, path, declaring, children):
+    """(file, directory of its child modules) of `mod m;` declared in the file declaring,
+    whose child modules are in children; None when the file does not exist."""
+    if path is not None:
+        rel = first_file([os.path.normpath(os.path.join(os.path.dirname(declaring), path))])
+        return rel and (rel, os.path.dirname(rel))
+    rel = first_file([f"{children}/{m}.rs", f"{children}/{m}/mod.rs"])
+    return rel and (rel, f"{children}/{m}")
+
+
+def top_module(top):
+    """module_file of a top-level module: src/<top>.rs, else src/<top>/mod.rs, else the file
+    of a `mod <top>;` in src/lib.rs."""
+    found = module_file(top, None, "src/lib.rs", "src")
+    if found or not first_file(["src/lib.rs"]):
+        return found
+    lines = source_lines("src/lib.rs")
+    kind, path = find_module(lines, 0, len(lines), 0, top) or (None, None)
+    return module_file(top, path, "src/lib.rs", "src") if kind == "file" else None
+
+
 def locate(citation):
-    """(crate-relative file, 1-based span) of `top::mod::…::fn`, descending inline modules
-    exactly as the guard's find_test_in_source does; None when it does not resolve."""
+    """(crate-relative normalized file, 1-based span) of `top::mod::…::fn`, by the guard's
+    rule (resolve_path in tests/conformance.rs); None when it does not resolve.
+
+    The top segment is src/<top>.rs, else src/<top>/mod.rs, else a `mod <top>;` in
+    src/lib.rs. Each next segment is the first `mod m {` or `mod m;` at the item indent. An
+    inline module is descended into. `mod m;` is followed to its file: its #[path] from the
+    directory of the declaring file, else m.rs or m/mod.rs in the directory of the declaring
+    file's child modules. That is the file's own directory for a mod.rs, for lib.rs and for a
+    file reached through #[path], and <dir>/<stem> otherwise, plus the name of each inline
+    module around the declaration. A missing file, and a #[path] inside an inline module or
+    in a cfg_attr, do not resolve."""
     parts = citation.split("::")
     top, mods, name = parts[0], parts[1:-1], parts[-1]
-    rel = f"src/{top}.rs"
-    if not os.path.exists(os.path.join(COPY, rel)):
-        rel = f"src/{top}/mod.rs"
+    found = top_module(top)
+    if not found:
+        return None
+    rel, children = found
     lines = source_lines(rel)
     lo, hi, indent = 0, len(lines), 0
     for m in mods:
-        start = next((i + 1 for i in range(lo, hi) if item_at(lines[i], indent) == f"mod {m} {{"), None)
-        if start is None:
+        kind, where = find_module(lines, lo, hi, indent, m) or (None, None)
+        if kind == "inline":
+            (lo, hi), indent, children = where, indent + 4, f"{children}/{m}"
+            continue
+        found = module_file(m, where, rel, children) if kind == "file" else None
+        if not found:
             return None
-        end = next((i for i in range(start, hi) if lines[i] == " " * indent + "}"), None)
-        if end is None:
-            return None
-        lo, hi, indent = start, end, indent + 4
+        rel, children = found
+        lines = source_lines(rel)
+        lo, hi, indent = 0, len(lines), 0
     for i in range(lo, hi):
         item = item_at(lines[i], indent)
         if item is not None and item.startswith(f"fn {name}("):
@@ -141,11 +218,15 @@ def first_panic(stdout, test):
 
 
 def classify(test, panic):
+    """The record of a red test's first panic: its kind, place and message. A module reached
+    through #[path] panics at a path like src/m/../../tests/vectors/d.rs, which is normalized
+    to the form locate returns before it is recorded or compared."""
     if panic is None:
         return {"kind": "unlocated"}
     file, line, msg = panic
     if os.path.isabs(file) and file.startswith(COPY + os.sep):
         file = os.path.relpath(file, COPY)
+    file = os.path.normpath(file)
     rec = {"at": f"{file}:{line}", "msg": msg[:300]}
     for kind, path in [("own", test)] + [("helper", h) for h in HELPERS]:
         loc = locate(path)
