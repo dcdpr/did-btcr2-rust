@@ -1,10 +1,14 @@
 //! The document's tests, by topic, and the helpers the topics share.
 
+use super::resolution::{SmtProofEntry, build_update_lookup_table};
 use super::*;
+use crate::aggregate::{CasAnnouncement, CasUpdatesEntry};
 use crate::key::SecretKey;
+use crate::smt::SmtProof;
 use crate::test_vectors::read_vendor_copy;
-use crate::update::UPDATE_CONTEXT;
+use crate::update::{AnnouncedUpdate, UPDATE_CONTEXT, UpdateEntry};
 use secp256k1::Secp256k1;
+use std::collections::HashMap;
 
 mod beacons;
 mod causes_and_numbers;
