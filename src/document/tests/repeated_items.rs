@@ -8,7 +8,7 @@ use super::*;
 use json_tools::JsonError;
 
 /// The five verification relationships of DID Core 1.1 §5.3.
-fn relationships() -> impl Iterator<Item = &'static str> {
+pub(super) fn relationships() -> impl Iterator<Item = &'static str> {
     RELATIONSHIP_FIELDS.into_iter().chain(["keyAgreement"])
 }
 
@@ -143,7 +143,7 @@ fn every_repeat(base: &Value) -> Vec<Repeat> {
 }
 
 /// `base` with `member` set to `entries`.
-fn with_member(base: &Value, member: &str, entries: &Value) -> Value {
+pub(super) fn with_member(base: &Value, member: &str, entries: &Value) -> Value {
     let mut json = base.clone();
     json[member] = entries.clone();
     json
@@ -155,21 +155,14 @@ fn set_patch(member: &str, entries: &Value) -> Patch {
         .expect("the patch is a valid RFC 6902 op array")
 }
 
-/// Apply `patch` to `target` through an update signed by hand over `target`,
-/// whose target hash is that of the patched JSON, so that no check but the
-/// parse of the patched document can refuse it.
+/// [`apply_by_hand_with`] signed by `source_secret_key()`.
 fn apply_by_hand(
     target: &mut InitialDocument,
     vm_id: &str,
     patch: &Patch,
     version: u64,
 ) -> Result<(), Btcr2Error> {
-    let mut patched = target.as_ref().clone();
-    json_patch::patch(&mut patched, patch).expect("the patch applies");
-    let target_hash = RawDocument(patched).hash().unwrap();
-    let version = NonZeroU64::new(version).expect("the version is not zero");
-    let update = hand_signed_update(target, vm_id, patch, target_hash, version);
-    target.apply_update(&update, &AnnouncingBlock::fixed())
+    apply_by_hand_with(target, vm_id, patch, version, &source_secret_key())
 }
 
 /// The error of an update that makes the repeat of `row`, which leaves the

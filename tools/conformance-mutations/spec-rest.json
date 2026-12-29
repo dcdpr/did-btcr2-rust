@@ -454,12 +454,12 @@
  {
   "row": "resolve.md:capability-invocation-entry-identifies-proof-vm",
   "label": "a",
-  "desc": "`src/document/signed_update.rs` `invoking_public_key`: the capabilityInvocation lookup falls back to the first entry instead of refusing",
+  "desc": "`src/document/signed_update.rs` `invoking_public_key`: an id not in the map falls back to what the first `capabilityInvocation` entry finds instead of being refused",
   "edits": [
    {
     "file": "src/document/signed_update.rs",
-    "old": "                absolutize_did_url(id, &self.id) == target\n            })\n            .ok_or_else(|| {",
-    "new": "                absolutize_did_url(id, &self.id) == target\n            })\n            .or_else(|| self.capability_invocation.iter().next())\n            .ok_or_else(|| {"
+    "old": "        let found = self.invocations().remove(&target);",
+    "new": "        let found = self.invocations().remove(&target).or_else(|| {\n            let entry = self.capability_invocation.iter().next()?;\n            let id = match entry {\n                VerificationRelationship::Reference(reference) => &reference.0,\n                VerificationRelationship::Embedded(method) => &method.id.0,\n            };\n            self.invocations().remove(&absolutize_did_url(id, &self.id))\n        });"
    }
   ],
   "tests": [
@@ -471,12 +471,12 @@
  {
   "row": "resolve.md:capability-invocation-entry-identifies-proof-vm",
   "label": "b",
-  "desc": "`src/document/signed_update.rs` `invoking_public_key`: the embedded-object arm never matches",
+  "desc": "`src/document/signed_update.rs` `invocations`: an embedded object contributes nothing",
   "edits": [
    {
     "file": "src/document/signed_update.rs",
-    "old": "                absolutize_did_url(id, &self.id) == target\n            })\n            .ok_or_else(|| {",
-    "new": "                matches!(entry, VerificationRelationship::Reference(_))\n                    && absolutize_did_url(id, &self.id) == target\n            })\n            .ok_or_else(|| {"
+    "old": "VerificationRelationship::Embedded(method) => {\n                    (resolve(&method.id), Invocation::Method(method.into()))\n                }",
+    "new": "VerificationRelationship::Embedded(_) => continue,"
    }
   ],
   "tests": [
@@ -575,12 +575,12 @@
  {
   "row": "update.md:invalid-did-update-capability-invocation-lacks-id",
   "label": "a",
-  "desc": "`src/document/signed_update.rs` `invoking_public_key`: an id no `capabilityInvocation` entry names falls back to a referenced entry, so a method of `verificationMethod` outside the set is accepted",
+  "desc": "`src/document/signed_update.rs` `invoking_public_key`: an id no `capabilityInvocation` entry names falls back to the `verificationMethod` entry with that id, so a method of `verificationMethod` outside the set is accepted",
   "edits": [
    {
     "file": "src/document/signed_update.rs",
-    "old": "                absolutize_did_url(id, &self.id) == target\n            })\n            .ok_or_else(|| {",
-    "new": "                absolutize_did_url(id, &self.id) == target\n            })\n            .or_else(|| {\n                self.capability_invocation\n                    .iter()\n                    .find(|entry| matches!(entry, VerificationRelationship::Reference(_)))\n            })\n            .ok_or_else(|| {"
+    "old": "        let found = self.invocations().remove(&target);",
+    "new": "        let found = self.invocations().remove(&target).or_else(|| {\n            self.verification_method\n                .iter()\n                .find(|method| absolutize_did_url(&method.id.0, &self.id) == target)\n                .map(|method| Invocation::Method(method.into()))\n        });"
    }
   ],
   "tests": [
@@ -605,12 +605,12 @@
  {
   "row": "update.md:invalid-did-update-referenced-vm-missing",
   "label": "a",
-  "desc": "`src/document/signed_update.rs` `invoking_public_key`: the signing-method lookup falls back to the first verification method",
+  "desc": "`src/document/signed_update.rs` `invocations`: a reference that finds no method contributes the first verification method",
   "edits": [
    {
     "file": "src/document/signed_update.rs",
-    "old": "                .find(|method| absolutize_did_url(&method.id.0, &self.id) == target)\n",
-    "new": "                .find(|method| absolutize_did_url(&method.id.0, &self.id) == target)\n                .or(self.verification_method.first())\n"
+    "old": "methods.get(&id).copied().unwrap_or(Invocation::Dangling);",
+    "new": "methods\n                        .get(&id)\n                        .copied()\n                        .or(self.verification_method.first().map(|m| Invocation::Method(m.into())))\n                        .unwrap_or(Invocation::Dangling);"
    }
   ],
   "tests": [

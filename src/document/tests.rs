@@ -24,6 +24,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::num::NonZeroU64;
 
+mod ambiguous_methods;
 mod beacons;
 mod causes_and_numbers;
 mod did_urls;
@@ -486,13 +487,15 @@ fn invalid_did_update_detail(err: Btcr2Error) -> String {
     err.detail().to_string()
 }
 
+/// Another key than [`source_secret_key`].
+fn other_secret_key() -> SecretKey {
+    SecretKey::try_from([9u8; 32]).expect("[9u8; 32] is a valid secp256k1 secret key")
+}
+
 /// Another DID than the document's, for a signing method's `controller`:
 /// the key-based DID of another key.
 fn other_did() -> String {
-    let key = SecretKey::try_from([9u8; 32])
-        .expect("[9u8; 32] is a valid secp256k1 secret key")
-        .as_inner()
-        .public_key(&Secp256k1::new());
+    let key = other_secret_key().as_inner().public_key(&Secp256k1::new());
     let did: Did = DidComponents::new(DidVersion::One, Network::Mutinynet, IdType::from(key))
         .expect("mutinynet is a valid network")
         .try_into()
@@ -559,6 +562,25 @@ fn hand_signed_update(
         version,
         &source_secret_key(),
     )
+}
+
+/// Apply `patch` to `target` through an update signed by hand over `target`
+/// with `secret_key`, whose target hash is that of the patched JSON: only the
+/// lookup of `vm_id`, the proof and the parse of the patched document can
+/// refuse it.
+fn apply_by_hand_with(
+    target: &mut InitialDocument,
+    vm_id: &str,
+    patch: &Patch,
+    version: u64,
+    secret_key: &SecretKey,
+) -> Result<(), Btcr2Error> {
+    let mut patched = target.as_ref().clone();
+    json_patch::patch(&mut patched, patch).expect("the patch applies");
+    let target_hash = RawDocument(patched).hash().unwrap();
+    let version = NonZeroU64::new(version).expect("the version is not zero");
+    let update = hand_signed_update_with(target, vm_id, patch, target_hash, version, secret_key);
+    target.apply_update(&update, &AnnouncingBlock::fixed())
 }
 
 /// Build a minimal conformant key-based DID document JSON with a single

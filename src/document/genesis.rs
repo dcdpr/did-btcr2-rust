@@ -1,5 +1,6 @@
 //! Initial documents: generated from a key DID, or taken from a genesis document that matches the DID's hash.
 
+use super::signed_update::ids_with_different_methods;
 use super::{
     BTCR2_V1_CONTEXT, DID_CORE_V1_1_CONTEXT, DID_PLACEHOLDER, Document, DocumentFields,
     DocumentMode, Error, InitialDocument, IntermediateDocument, ResolutionOptions, document_value,
@@ -198,6 +199,11 @@ impl InitialDocument {
     /// (`RESOURCE_LIMIT_EXCEEDED`). The method allows any number of beacons,
     /// but this implementation's resolver would refuse such a DID, so it is
     /// not created.
+    ///
+    /// A genesis document in which an id names two verification methods that
+    /// are different as JSON, or is ambiguous to invoke, is refused as
+    /// `INVALID_DID_DOCUMENT`. This is this implementation's own rule: the
+    /// method allows the document, and the resolver accepts the DID.
     pub fn from_external_intermediate(
         doc: IntermediateDocument,
         version: Option<DidVersion>,
@@ -238,6 +244,26 @@ impl InitialDocument {
             return Err(Btcr2Error::resource_limit_exceeded(format!(
                 "the genesis document declares {declared} beacons; this implementation resolves \
                  at most {MAX_BEACONS}, so it does not create the DID"
+            )));
+        }
+
+        // The DID commits to the genesis document for good, so none is created
+        // over one with two different methods under one id, or with an id no
+        // proof can invoke. Judged on the substituted document, where every id
+        // has its final form.
+        let different = ids_with_different_methods(&initial_document.json_data, &did)?;
+        if let Some(id) = different.first() {
+            return Err(Btcr2Error::invalid_did_document(format!(
+                "the genesis document has more than one verification method with the id {}; this \
+                 implementation does not create the DID",
+                limits::shown(id, limits::SHOWN_TEXT_CHARS)
+            )));
+        }
+        if let Some(id) = initial_document.fields.ids_ambiguous_to_invoke().first() {
+            return Err(Btcr2Error::invalid_did_document(format!(
+                "the verificationMethod id {} is ambiguous to invoke in the genesis document; \
+                 this implementation does not create the DID",
+                limits::shown(id, limits::SHOWN_TEXT_CHARS)
             )));
         }
 

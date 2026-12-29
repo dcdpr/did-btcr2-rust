@@ -104,7 +104,7 @@ fn check_context(context: &Value) -> Result<(), json_tools::JsonError> {
 
 /// The members of a DID document that DID Core 1.1 defines as sets of
 /// verification methods, or of verification methods and references to them.
-const METHOD_SETS: [&str; 6] = [
+pub(super) const METHOD_SETS: [&str; 6] = [
     "verificationMethod",
     "authentication",
     "assertionMethod",
@@ -113,13 +113,37 @@ const METHOD_SETS: [&str; 6] = [
     "capabilityDelegation",
 ];
 
+/// The entries of the array `member` of a document's JSON; none when the member
+/// is absent or not an array.
+pub(super) fn array_entries<'a>(
+    document: &'a Value,
+    member: &str,
+) -> impl Iterator<Item = &'a Value> + use<'a> {
+    document
+        .get(member)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+}
+
+/// The form in which two embedded objects of a document are compared: the RFC
+/// 8785 text, equal exactly when the objects are equal as JSON.
+///
+/// Every number in a parsed document has a double value (checked first of all),
+/// so the refusal, `INVALID_DID_DOCUMENT`, is not expected.
+pub(super) fn object_text(object: &Value) -> Result<String, Btcr2Error> {
+    crate::jcs::canonicalize(object).map_err(|e| {
+        Btcr2Error::invalid_did_document("the DID document is not I-JSON").with_source(e)
+    })
+}
+
 /// An entry of one of [`METHOD_SETS`] in the form it is compared in. Two
 /// variants, so that a reference never equals an embedded object.
 #[derive(PartialEq, Eq, Hash)]
 enum SetItem {
     /// A reference, resolved against the document's `id`.
     Reference(String),
-    /// The RFC 8785 text of an embedded object.
+    /// The [`object_text`] of an embedded object.
     Object(String),
 }
 
@@ -147,28 +171,14 @@ enum SetItem {
 fn check_repeated_items<T: DocumentMode>(value: &Value, id: &T) -> Result<(), Error> {
     use json_tools::JsonError;
 
-    let entries = |member: &str| {
-        value
-            .get(member)
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-    };
     let shown = |text: &str| limits::shown(text, limits::SHOWN_TEXT_CHARS);
 
     for property in METHOD_SETS {
         let mut seen = HashSet::new();
-        for entry in entries(property) {
+        for entry in array_entries(value, property) {
             let item = match entry {
                 Value::String(reference) => SetItem::Reference(id.resolve_reference(reference)),
-                // Every number in the document has a double value (checked
-                // first of all), so this serialization does not fail.
-                Value::Object(_) => {
-                    SetItem::Object(crate::jcs::canonicalize(entry).map_err(|e| {
-                        Btcr2Error::invalid_did_document("the DID document is not I-JSON")
-                            .with_source(e)
-                    })?)
-                }
+                Value::Object(_) => SetItem::Object(object_text(entry)?),
                 _ => continue,
             };
             if let Some(repeated) = seen.replace(item) {
@@ -181,7 +191,7 @@ fn check_repeated_items<T: DocumentMode>(value: &Value, id: &T) -> Result<(), Er
     }
 
     let mut seen = HashSet::new();
-    for service in entries("service") {
+    for service in array_entries(value, "service") {
         let Some(declared) = service.get("id").and_then(Value::as_str) else {
             continue;
         };

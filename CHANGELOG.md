@@ -418,6 +418,16 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Changed
 
+- **Breaking:** `did-btcr2`: a proof that invokes an ambiguous verification
+  method id is `INVALID_DID_UPDATE`, on resolution and on construction; the
+  first match was used. An id is ambiguous when the methods that
+  `capabilityInvocation` gives for it differ in `type`, `controller` or
+  `publicKeyMultibase`, or when a reference finds no method beside an embedded
+  method with the id. A reference beside an embedded copy of its method can
+  still be invoked. As this implementation's own rule, constructing an update
+  that introduces such an id, or an id with two methods that are different as
+  JSON, is `INVALID_DID_UPDATE`, and creating an `x1` DID over a genesis
+  document that has one is `INVALID_DID_DOCUMENT`; both still resolve.
 - **Breaking:** `did-btcr2`: a DID document that repeats an entry of
   `verificationMethod` or of a verification relationship (`keyAgreement`
   included), or a service `id`, does not parse. DID Core defines these

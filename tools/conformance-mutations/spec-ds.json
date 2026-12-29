@@ -322,12 +322,17 @@
  {
   "row": "data-structures.md:relative-did-url-resolved-against-id",
   "label": "b",
-  "desc": "`src/document/signed_update.rs` `DocumentFields::invoking_public_key`: a `capabilityInvocation` entry is compared as written, not resolved against the document `id`",
+  "desc": "`src/document/signed_update.rs` `DocumentFields::invocations`: the id of a `capabilityInvocation` entry is used as written, not resolved against the document `id`",
   "edits": [
    {
     "file": "src/document/signed_update.rs",
-    "old": "                absolutize_did_url(id, &self.id) == target",
-    "new": "                *id == target"
+    "old": "                    let id = resolve(reference);",
+    "new": "                    let id = reference.0.clone();"
+   },
+   {
+    "file": "src/document/signed_update.rs",
+    "old": "                    (resolve(&method.id), Invocation::Method(method.into()))",
+    "new": "                    (method.id.0.clone(), Invocation::Method(method.into()))"
    }
   ],
   "tests": [
