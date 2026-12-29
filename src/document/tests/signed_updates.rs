@@ -604,6 +604,10 @@ fn update_rejects_vm_not_in_capability_invocation() {
         .construct_signed_update(patch, version, &vm_id, source_secret_key())
         .expect_err("a vm_id absent from capabilityInvocation must be rejected");
     assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+    assert_eq!(
+        err.detail(),
+        "verificationMethod id not present in the capabilityInvocation set"
+    );
 }
 
 /// A patch that retypes the signing method to `JsonWebKey2020` leaves a

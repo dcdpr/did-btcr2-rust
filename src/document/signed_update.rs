@@ -91,11 +91,15 @@ pub(super) fn apply_patch_bounded(
 }
 
 /// The signed update: `signed_json` with `proof` inserted as its `proof` member, parsed back
-/// through [`Update::from_json_value`] so the result is exactly what a verifier reads. A
-/// failure here is an inconsistency in the update just built; its cause is kept as the source.
+/// through [`Update::from_json_value`] so the result is exactly what a verifier reads, and
+/// returned only once its proof verifies with `public_key`, by the verifier
+/// [`InitialDocument::apply_update`] uses. An announced update cannot be withdrawn, so a proof
+/// that does not verify has to be found before the caller gets the update. A failure here is an
+/// inconsistency in the update just built; its cause is kept as the source.
 pub(super) fn assemble_signed_update(
     mut signed_json: Value,
     proof: &impl serde::Serialize,
+    public_key: PublicKey,
 ) -> Result<Update, Btcr2Error> {
     if let Value::Object(map) = &mut signed_json {
         map.insert(
@@ -105,9 +109,17 @@ pub(super) fn assemble_signed_update(
             })?,
         );
     }
-    Update::from_json_value(signed_json).map_err(|e| {
+    let update = Update::from_json_value(signed_json).map_err(|e| {
         Btcr2Error::invalid_did_update("constructed signed update failed to parse").with_source(e)
-    })
+    })?;
+    let purpose = ProofPurpose::CapabilityInvocation;
+    match CryptoSuite.data_integrity_verify_proof(public_key, &update, &purpose) {
+        Ok(()) => Ok(update),
+        Err(e) => Err(Btcr2Error::invalid_did_update(
+            "the constructed update's proof does not verify",
+        )
+        .with_source(e)),
+    }
 }
 
 /// What the proof check reads of a verification method ([`check_invoking_method`]),
@@ -512,6 +524,9 @@ impl Document {
     /// so any verifier — literal-comparing or resolving — identifies the same
     /// entry.
     ///
+    /// The proof is verified, by the verifier resolution uses, before the
+    /// update is returned; one that does not verify is `INVALID_DID_UPDATE`.
+    ///
     /// An update that is not I-JSON (RFC 8785 §3.1) is refused before
     /// signing as `INVALID_DID_UPDATE`, because the resolver would refuse it:
     /// for example one carrying an integer no IEEE 754 double holds exactly,
@@ -595,7 +610,7 @@ impl Document {
         // so the signing chain never needs to consume or duplicate the secret.
         let proof = CryptoSuite.create_proof(&unsigned, inner, &secret_key)?;
 
-        assemble_signed_update(unsigned.as_ref().clone(), &proof)
+        assemble_signed_update(unsigned.as_ref().clone(), &proof, public_key)
     }
 
     /// Construct a signed deactivation update for this DID document.

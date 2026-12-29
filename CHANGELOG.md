@@ -418,6 +418,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Changed
 
+- `did-btcr2`: `Document::construct_signed_update` and `Document::deactivate`
+  verify the update's proof, by the verifier resolution uses, before they return
+  the update. A proof that does not verify is `INVALID_DID_UPDATE`, so a faulty
+  signature cannot reach a beacon.
 - **Breaking:** `did-btcr2`: a proof that invokes an ambiguous verification
   method id is `INVALID_DID_UPDATE`, on resolution and on construction; the
   first match was used. An id is ambiguous when the methods that

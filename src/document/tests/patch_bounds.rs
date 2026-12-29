@@ -331,8 +331,14 @@ fn assembling_a_signed_update_keeps_the_cause_of_each_failure() {
         }
     }
 
-    let err = assemble_signed_update(serde_json::json!({"patch": []}), &serde_json::json!({}))
-        .expect_err("an update without its members does not parse");
+    let public_key = source_secret_key().as_inner().public_key(&Secp256k1::new());
+
+    let err = assemble_signed_update(
+        serde_json::json!({"patch": []}),
+        &serde_json::json!({}),
+        public_key,
+    )
+    .expect_err("an update without its members does not parse");
     assert_eq!(err.code(), ErrorCode::InvalidDidUpdate);
     assert_eq!(err.detail(), "constructed signed update failed to parse");
     let cause = crate::error::assert_keeps_cause::<Btcr2Error>(&err);
@@ -345,7 +351,7 @@ fn assembling_a_signed_update_keeps_the_cause_of_each_failure() {
         "{err:?}"
     );
 
-    let err = assemble_signed_update(serde_json::json!({}), &Unserializable)
+    let err = assemble_signed_update(serde_json::json!({}), &Unserializable, public_key)
         .expect_err("the proof does not serialize");
     assert_eq!(err.code(), ErrorCode::InvalidDidUpdate);
     assert_eq!(err.detail(), "failed to serialize proof");
@@ -357,4 +363,58 @@ fn assembling_a_signed_update_keeps_the_cause_of_each_failure() {
             .ends_with("refused"),
         "{err:?}"
     );
+}
+
+/// A signed update is assembled only with a proof that verifies: one made by
+/// another key, or over another update, is refused with the verifier's error
+/// as the source. Construction checks the key first and signs what it
+/// assembles, so neither proof can come from the public API.
+#[test]
+fn assembling_a_signed_update_refuses_a_proof_that_does_not_verify() {
+    let (_did, vm_id, initial, _document) = source_documents();
+    let public_key = |secret_key: SecretKey| secret_key.as_inner().public_key(&Secp256k1::new());
+    let signed = |version: u64, secret_key: SecretKey| {
+        let version = NonZeroU64::new(version).expect("the version is not zero");
+        let target_hash = initial.hash().expect("the document hashes");
+        hand_signed_update_with(
+            &initial,
+            &vm_id,
+            &benign_patch(),
+            target_hash,
+            version,
+            &secret_key,
+        )
+    };
+    let update = signed(2, source_secret_key());
+    let mut unsigned = update.as_ref().clone();
+    unsigned
+        .as_object_mut()
+        .expect("an update is an object")
+        .remove("proof")
+        .expect("a signed update has a proof");
+
+    let assembled = assemble_signed_update(
+        unsigned.clone(),
+        &update.proof,
+        public_key(source_secret_key()),
+    )
+    .expect("the update's own proof verifies");
+    assert_eq!(assembled.as_ref(), update.as_ref());
+
+    for (label, proof) in [
+        ("another key", signed(2, other_secret_key()).proof),
+        ("another update", signed(3, source_secret_key()).proof),
+    ] {
+        let err = assemble_signed_update(unsigned.clone(), &proof, public_key(source_secret_key()))
+            .expect_err(label);
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{label}: {err:?}");
+        assert_eq!(
+            err.detail(),
+            "the constructed update's proof does not verify",
+            "{label}"
+        );
+        let cause = crate::error::assert_keeps_cause::<Btcr2Error>(&err);
+        assert_eq!(cause.code(), ErrorCode::ProofVerificationError, "{label}");
+        assert_eq!(cause.detail(), "verification failed", "{label}");
+    }
 }
