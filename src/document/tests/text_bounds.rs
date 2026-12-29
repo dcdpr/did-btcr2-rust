@@ -32,10 +32,15 @@ fn echoed_document_and_update_text_is_bounded() {
     let signing_method = |member: &str| {
         let mut source = document_json(&did, &vm_id);
         source["verificationMethod"][0][member] = json!(long);
-        InitialDocument::from_json_value(source)
-            .expect("the document parses")
-            .apply_update(&signed, &AnnouncingBlock::fixed())
-            .expect_err("the signing method is refused")
+        let mut target = InitialDocument::from_json_value(source).expect("the document parses");
+        apply_by_hand_with(
+            &mut target,
+            &vm_id,
+            &benign_patch(),
+            2,
+            &source_secret_key(),
+        )
+        .expect_err("the signing method is refused")
     };
     // `json` with two different methods under the long id, a relative path.
     let shared_id = |json: &Value| {

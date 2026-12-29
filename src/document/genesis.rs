@@ -185,6 +185,7 @@ impl InitialDocument {
         Ok(Self {
             fields: doc.fields,
             json_data: doc.json_data,
+            known_hash: None,
         })
     }
 

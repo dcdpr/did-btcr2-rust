@@ -437,12 +437,12 @@
  {
   "row": "data-structures.md:source-hash-applied-to",
   "label": "a",
-  "desc": "`src/resolver/walk.rs` `apply_signals`: `if update.source_hash != contemporary_hash` becomes `if false && …`",
+  "desc": "`src/document/signed_update.rs` `apply_update`: `if update.source_hash != document_hash` becomes `if false && …`",
   "edits": [
    {
-    "file": "src/resolver/walk.rs",
-    "old": "if update.source_hash != contemporary_hash {",
-    "new": "if false && update.source_hash != contemporary_hash {"
+    "file": "src/document/signed_update.rs",
+    "old": "if update.source_hash != document_hash {",
+    "new": "if false && update.source_hash != document_hash {"
    }
   ],
   "tests": [

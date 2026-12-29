@@ -207,14 +207,7 @@ fn construct_signed_update_rejects_failing_patch() {
 /// spec-literal INVALID_DID_UPDATE (`ErrorCode::InvalidDidUpdate`).
 #[test]
 fn apply_update_rejects_vm_not_in_capability_invocation() {
-    let (did, vm_id, _initial, document) = source_documents();
-    let version = NonZeroU64::new(2).expect("2 is non-zero");
-
-    // A valid signed update against the conformant genesis document (its
-    // capabilityInvocation DOES contain vm_id, so construction succeeds).
-    let update = document
-        .construct_signed_update(benign_patch(), version, &vm_id, source_secret_key())
-        .expect("a valid signed update is produced");
+    let (did, vm_id, _initial, _document) = source_documents();
 
     // Build the apply target: same id and same verificationMethod (so the
     // proof's VM resolves to a public key and the signature still verifies),
@@ -238,9 +231,15 @@ fn apply_update_rejects_vm_not_in_capability_invocation() {
 
     let mut target =
         InitialDocument::from_json_value(json).expect("the apply target is a conformant document");
-    let err = target
-        .apply_update(&update, &AnnouncingBlock::fixed())
-        .expect_err("a proof VM absent from capabilityInvocation must be rejected on apply");
+    // The update is signed over the target, so its sourceHash is right.
+    let err = apply_by_hand_with(
+        &mut target,
+        &vm_id,
+        &benign_patch(),
+        2,
+        &source_secret_key(),
+    )
+    .expect_err("a proof VM absent from capabilityInvocation must be rejected on apply");
     match err {
         e if e.code() == ErrorCode::InvalidDidUpdate => {
             let msg = e.detail();
@@ -252,6 +251,179 @@ fn apply_update_rejects_vm_not_in_capability_invocation() {
         }
         other => panic!("expected InvalidDidUpdate, got {other:?}"),
     }
+}
+
+/// resolve.md "Apply `update`" step 1: an update whose `sourceHash` is the
+/// hash of another document is refused, and the document stays as it was. The
+/// proof verifies and `targetHash` is right for this document, so only the
+/// `sourceHash` can refuse it. The check comes first: an update that a check
+/// of its `@context` or its proof refuses too is refused on its `sourceHash`.
+#[test]
+fn apply_update_refuses_an_update_made_for_another_document() {
+    let (did, vm_id, initial, document) = source_documents();
+    let version = NonZeroU64::new(2).expect("2 is non-zero");
+    let patch = benign_patch();
+    let mut other = initial.as_ref().clone();
+    other["alsoKnownAs"] = json!(["https://example.com/other"]);
+    let other_hash = RawDocument(other).hash().unwrap();
+    let (right, source_hash, target_hash) = document
+        .construct_unsigned_update(&patch, version)
+        .expect("the update constructs over this document");
+    let sign = |unsigned: &UnsecuredUpdate| {
+        crate::test_signing::sign_unsigned_update_for_test(
+            unsigned,
+            &did,
+            &vm_id,
+            &source_secret_key(),
+            None,
+            None,
+        )
+    };
+    let right = sign(&right);
+    let wrong = sign(&UnsecuredUpdate::construct(
+        &patch,
+        other_hash,
+        target_hash,
+        version,
+    ));
+    let refused = format!(
+        "update sourceHash `{}` does not match the contemporary document hash `{}`",
+        hex::encode(other_hash.as_bytes()),
+        hex::encode(source_hash.as_bytes()),
+    );
+    let apply = |update: &Update| {
+        let mut target = initial.clone();
+        let result = target.apply_update(update, &AnnouncingBlock::fixed());
+        if result.is_err() {
+            assert_eq!(target, initial, "a rejected update changes nothing");
+        }
+        result
+    };
+
+    apply(&right).expect("the update made for this document applies");
+    let err = apply(&wrong).expect_err("the update was made for another document");
+    assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+    assert_eq!(err.detail(), refused);
+
+    type Change = fn(&mut Value);
+    let changes: [(&str, Change); 3] = [
+        ("the update's @context", |json| json["@context"] = json!([])),
+        ("a proof member", |json| {
+            json["proof"]["capabilityAction"] = json!("Read")
+        }),
+        ("the signature", |json| json["nonce"] = json!("unsigned")),
+    ];
+    for (name, change) in changes {
+        let changed = |update: &Update| {
+            let mut json = update.as_ref().clone();
+            change(&mut json);
+            Update::from_json_value(json).expect("the changed update parses")
+        };
+        let err = apply(&changed(&right)).expect_err(name);
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{name}: {err:?}");
+        assert!(!err.detail().contains("sourceHash"), "{name}: {err:?}");
+
+        let err = apply(&changed(&wrong)).expect_err(name);
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{name}: {err:?}");
+        assert_eq!(err.detail(), refused, "{name}");
+    }
+}
+
+/// `apply_update` keeps the hash of the document it produced, for the next
+/// update's `sourceHash`. After each update the kept hash is the one computed
+/// from the document, and an update refused by the first or by the last check
+/// leaves it as it was.
+#[test]
+fn the_hash_kept_by_apply_update_is_the_hash_of_the_document() {
+    let (_did, vm_id, initial, document) = source_documents();
+    let block = AnnouncingBlock::fixed();
+    let remove = |path: &str| -> Patch {
+        serde_json::from_value(json!([{ "op": "remove", "path": path }]))
+            .expect("a valid RFC 6902 op array")
+    };
+    let version = |n| NonZeroU64::new(n).expect("the version is not zero");
+    let first = document
+        .construct_signed_update(benign_patch(), version(2), &vm_id, source_secret_key())
+        .expect("the first update builds");
+
+    let mut target = initial.clone();
+    assert_eq!(target.known_hash, None, "no update has been applied");
+    target
+        .apply_update(&first, &block)
+        .expect("the first update applies");
+    assert_eq!(target.known_hash, Some(target.hash().unwrap()));
+
+    let kept = target.known_hash;
+    let err = target
+        .apply_update(&first, &block)
+        .expect_err("the first update was made for the initial document");
+    assert!(
+        invalid_did_update_detail(err).contains("sourceHash"),
+        "refused by the first check"
+    );
+    assert_eq!(target.known_hash, kept);
+    let wrong_target = hand_signed_update(
+        &target,
+        &vm_id,
+        &remove("/assertionMethod"),
+        Sha256Hash::from([0xAB; 32]),
+        version(3),
+    );
+    let err = target
+        .apply_update(&wrong_target, &block)
+        .expect_err("the target hash is wrong");
+    assert_eq!(
+        invalid_did_update_detail(err),
+        "hash of updated document does not match target hash",
+        "refused by the last check"
+    );
+    assert_eq!(target.known_hash, kept);
+    assert_eq!(kept, Some(target.hash().unwrap()));
+
+    let second = Document::from(target.clone())
+        .construct_signed_update(
+            remove("/assertionMethod"),
+            version(3),
+            &vm_id,
+            source_secret_key(),
+        )
+        .expect("the second update builds");
+    target
+        .apply_update(&second, &block)
+        .expect("the second update applies over the first");
+    assert_eq!(target.known_hash, Some(target.hash().unwrap()));
+    assert_ne!(target.known_hash, kept);
+}
+
+/// Two initial documents are equal when their content is, whether or not one
+/// of them keeps its hash, and differ when only the JSON or only the read
+/// members do.
+#[test]
+fn a_kept_hash_is_not_part_of_an_initial_documents_equality() {
+    let (_did, vm_id, initial, document) = source_documents();
+    let version = NonZeroU64::new(2).expect("2 is non-zero");
+    let update = document
+        .construct_signed_update(benign_patch(), version, &vm_id, source_secret_key())
+        .expect("the update builds");
+    let mut updated = initial;
+    updated
+        .apply_update(&update, &AnnouncingBlock::fixed())
+        .expect("the update applies");
+
+    let parsed = InitialDocument::from_json_value(updated.as_ref().clone())
+        .expect("the updated document parses");
+    assert!(updated.known_hash.is_some() && parsed.known_hash.is_none());
+    assert_eq!(updated, parsed);
+
+    let mut json = parsed.as_ref().clone();
+    json["alsoKnownAs"] = json!(["https://example.com/other"]);
+    let other_json = InitialDocument::from_json_value(json).expect("the document parses");
+    assert_eq!(other_json.fields, parsed.fields);
+    assert_ne!(other_json, parsed);
+
+    let mut other_fields = parsed.clone();
+    other_fields.fields.deactivated = true;
+    assert_ne!(other_fields, parsed);
 }
 
 /// Signs an update over `patch` with the genesis key, bypassing the

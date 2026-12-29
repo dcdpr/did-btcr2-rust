@@ -651,9 +651,16 @@ impl AnnouncingBlock {
 }
 
 impl InitialDocument {
+    /// The document's hash: the one kept from the update that produced the
+    /// document, or computed when none is kept.
+    fn known_or_computed_hash(&self) -> Result<Sha256Hash, crate::jcs::Error> {
+        self.known_hash.map_or_else(|| self.hash(), Ok)
+    }
+
     /// Apply a signed update to this document on the resolve path
     /// (did-btcr2/src/operations/resolve.md, "Check update.proof" and
-    /// "Apply update"). In order: refuse if deactivated; require the update's
+    /// "Apply update"). In order: refuse if deactivated; the update's
+    /// `sourceHash` must be the hash of this document; require the update's
     /// and its proof's `@context` to be the pinned array; the proof's
     /// `proofPurpose` must be `capabilityInvocation`, its `capabilityAction`
     /// must be `Write`, and its `capability` must equal this DID's root
@@ -680,6 +687,25 @@ impl InitialDocument {
             return Err(Btcr2Error::invalid_did_update(
                 "cannot apply an update to a deactivated DID document",
             ));
+        }
+
+        // resolve.md "Apply update" step 1: a sourceHash that does not
+        // match the contemporary document is INVALID_DID_UPDATE, not
+        // LATE_PUBLISHING (which is reserved for the two
+        // version-ordering cases in "Check update.targetVersionId").
+        //
+        // Hashing is not expected to fail: every document held here passed
+        // the I-JSON number check when it was parsed.
+        let document_hash = self.known_or_computed_hash().map_err(|e| {
+            Btcr2Error::invalid_did_update("the document the update applies to is not I-JSON")
+                .with_source(e)
+        })?;
+        if update.source_hash != document_hash {
+            return Err(Btcr2Error::invalid_did_update(format!(
+                "update sourceHash `{}` does not match the contemporary document hash `{}`",
+                hex::encode(update.source_hash.as_bytes()),
+                hex::encode(document_hash.as_bytes()),
+            )));
         }
 
         // The update's @context, and its proof's, must be the spec's pinned
@@ -793,9 +819,10 @@ impl InitialDocument {
                 .with_source(Btcr2Error::from(e))
         })?;
 
-        let candidate = InitialDocument {
+        let mut candidate = InitialDocument {
             fields,
             json_data: patched,
+            known_hash: None,
         };
         let candidate_hash = candidate.hash().map_err(|e| {
             Btcr2Error::invalid_did_update("the updated document is not I-JSON").with_source(e)
@@ -806,6 +833,8 @@ impl InitialDocument {
             ));
         }
 
+        // The next update's sourceHash is compared with this hash.
+        candidate.known_hash = Some(candidate_hash);
         *self = candidate;
         Ok(())
     }

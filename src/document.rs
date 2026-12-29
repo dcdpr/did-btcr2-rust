@@ -5,7 +5,7 @@
 use crate::beacon::Beacon;
 use crate::canonical_hash::CanonicalHash;
 use crate::error::Btcr2Error;
-use crate::identifier::{Did, DidComponents};
+use crate::identifier::{Did, DidComponents, Sha256Hash};
 use crate::verification::{VerificationMethod, VerificationRelationship};
 use crate::{json_tools, limits, resolver::Resolver};
 use onlyerror::Error;
@@ -274,11 +274,27 @@ impl AsRef<Value> for Document {
 impl CanonicalHash for Document {}
 
 /// Representation of initial DID document, according to did::btcr2 specification.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Two documents are equal when their content is. A document that updates were
+/// applied to also keeps its hash; the hash follows from the content, so
+/// whether it is known is not part of the document's value.
+#[derive(Clone, Debug)]
 pub struct InitialDocument {
     pub(crate) fields: DocumentFields<Did>,
     json_data: Value,
+    /// The hash of `json_data`, when `apply_update` has computed it; read it
+    /// through `known_or_computed_hash`. Code that changes `json_data` must set
+    /// this to the new hash, or to `None`.
+    known_hash: Option<Sha256Hash>,
 }
+
+impl PartialEq for InitialDocument {
+    fn eq(&self, other: &Self) -> bool {
+        self.fields == other.fields && self.json_data == other.json_data
+    }
+}
+
+impl Eq for InitialDocument {}
 
 impl AsRef<Value> for InitialDocument {
     fn as_ref(&self) -> &Value {
