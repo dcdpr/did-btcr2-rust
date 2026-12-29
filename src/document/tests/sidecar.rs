@@ -1645,13 +1645,12 @@ fn sidecar_serialize_roundtrip() {
         .expect("serialized SidecarData is a JSON object");
 
     // Exactly the `updates` wire field is present; no genesis / CAS / SMT
-    // (all None), and NEITHER internal field ever emits.
+    // (all None), and the internal lookup table never emits.
     assert_eq!(v["updates"].as_array().expect("updates array").len(), 1);
     assert!(!obj.contains_key("genesisDocument"));
     assert!(!obj.contains_key("casUpdates"));
     assert!(!obj.contains_key("smtProofs"));
     assert!(!obj.contains_key("update_lookup_table"));
-    assert!(!obj.contains_key("initial_document"));
 
     // Each emitted update equals the Update's stored wire JSON verbatim.
     assert_eq!(v["updates"][0], update.json);

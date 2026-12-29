@@ -1,6 +1,6 @@
 //! The resolution types: options, sidecar data, and the result with its metadata.
 
-use super::{Document, InitialDocument};
+use super::Document;
 use crate::aggregate::{CasAnnouncement, CasUpdatesEntry};
 use crate::error::Btcr2Error;
 use crate::identifier::Sha256Hash;
@@ -435,9 +435,8 @@ fn take_array_member<E: serde::de::Error>(
 pub struct SidecarData {
     /// Spec wire-form `genesisDocument` field: the intermediate (placeholder-DID)
     /// document for an external (`x`-HRP) DID. Consumed by `external_genesis`,
-    /// which bridges it into an initial document (substituting the DID and
-    /// validating against the External `genesisBytes`) when no in-memory
-    /// `initial_document` is supplied.
+    /// which validates it against the External `genesisBytes` and bridges it
+    /// into an initial document by substituting the DID.
     pub(crate) genesis_document: Option<Value>,
 
     /// The sidecar's `updates`, every entry in sidecar order. No entry refuses
@@ -485,12 +484,6 @@ pub struct SidecarData {
     /// malformed one. Entries sharing an `id` are in sidecar order. A key of
     /// any length; only a 32-byte one can equal a root.
     pub(crate) smt_lookup_table: HashMap<Vec<u8>, Vec<Result<SmtProof, SmtProofError>>>,
-
-    /// Legacy in-memory initial document used by the `x`-HRP
-    /// `external_genesis` path. Not populated from the spec wire form (that is
-    /// `genesis_document`); set programmatically by callers/tests. To be
-    /// removed once `external_genesis` consumes `genesis_document`.
-    pub(crate) initial_document: Option<InitialDocument>,
 }
 
 /// Reads sidecar data that serde has already parsed. A parsed JSON value keeps
@@ -564,9 +557,8 @@ impl<'de> Deserialize<'de> for SidecarData {
 /// `Serialize` for [`SidecarData`]. The visitor in the `Deserialize` impl is
 /// the read side: it reads the same four members, `genesisDocument`,
 /// `updates`, `casUpdates` and `smtProofs`. The non-wire fields
-/// (`update_lookup_table`, `cas_lookup_table`, `smt_lookup_table`,
-/// `initial_document`) are simply absent here, so they can never leak onto the
-/// wire.
+/// (`update_lookup_table`, `cas_lookup_table`, `smt_lookup_table`) are simply
+/// absent here, so they can never leak onto the wire.
 ///
 /// Borrowing shape note: the Option fields are `Option<&'a T>` (populated via
 /// `.as_ref()`) or, for `casUpdates` and `smtProofs`, `Option<Vec<&'a Value>>`
@@ -596,8 +588,8 @@ impl Serialize for SidecarData {
     /// Emit exactly the four spec wire fields the manual `Deserialize` reads
     /// back — surfacing each `Update`'s stored wire JSON rather than
     /// re-serializing typed fields. `None` Options are omitted (never `null`);
-    /// `update_lookup_table`, `cas_lookup_table`, `smt_lookup_table` and
-    /// `initial_document` never appear.
+    /// `update_lookup_table`, `cas_lookup_table` and `smt_lookup_table` never
+    /// appear.
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
@@ -670,7 +662,6 @@ impl SidecarData {
             update_lookup_table,
             cas_lookup_table,
             smt_lookup_table,
-            initial_document: None,
         }
     }
 

@@ -206,10 +206,9 @@ pub(super) fn replay_fixture(vector: &Vector) -> Option<ChainFixture> {
 /// sets `genesis_document` from the wire `genesisDocument` field;
 /// `external_genesis` bridges that into the initial document itself
 /// (`document::tests::genesis::resolve_external_bridges_genesis_document_from_serde_path`
-/// proves it, and `SidecarData::initial_document` is documented as the
-/// legacy in-memory shortcut). The capture tool assembles options exactly
-/// this way, and capture and replay MUST match — otherwise the
-/// refuse-to-write gate can bless a fixture this suite then fails on.
+/// proves it). The capture tool assembles options exactly this way, and
+/// capture and replay MUST match — otherwise the refuse-to-write gate can
+/// bless a fixture this suite then fails on.
 ///
 /// Do NOT reintroduce an `IntermediateDocument` branch for `x1` vectors.
 /// `other.json.genesisDocument` exists for every external vector and is

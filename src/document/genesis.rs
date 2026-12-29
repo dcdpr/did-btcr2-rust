@@ -360,77 +360,39 @@ impl InitialDocument {
         hash: Sha256Hash,
         resolution_options: &ResolutionOptions,
     ) -> Result<Option<Self>, Btcr2Error> {
-        let sidecar = resolution_options.sidecar_data.as_ref();
-
-        // Step 1: obtain the initial document. Precedence:
-        //   1. an in-memory `initial_document` supplied programmatically (legacy /
-        //      test-harness path), OR
-        //   2. the spec wire-form `genesisDocument` — the intermediate
-        //      (placeholder-DID) document — judged in the spec's order: its
-        //      numbers (I-JSON), then its hash as shipped against the External
-        //      `genesisBytes` (resolve.md:86, both INVALID_OPTIONS), then its
-        //      shape (resolve.md:86, INVALID_DID_DOCUMENT), and only then its
-        //      structure (resolve.md:101, and the Beacon Address parse of
-        //      resolve.md:136, both INVALID_DID_DOCUMENT), before it is bridged
-        //      into an initial document by substituting this DID's own
-        //      identifier. This is the production sidecar path a CLI
-        //      `resolve --sidecar <file>` deserializes (`initial_document: None`,
-        //      `genesis_document: Some(..)`).
-        // If neither is present (no sidecar, or both fields None) the genesis
-        // document cannot be built from the sidecar: `from_did`, which has no
-        // CAS to ask, names that outcome MISSING_GENESIS_DOCUMENT
-        // (resolve.md:87), while `Document::resolve` asks the caller for the
-        // content `genesis_bytes` names.
+        // Step 1: obtain the initial document from the sidecar's
+        // `genesisDocument`, the intermediate (placeholder-DID) document. It is
+        // judged in the spec's order: its numbers (I-JSON), then its hash as
+        // shipped against the External `genesisBytes` (resolve.md:86, both
+        // INVALID_OPTIONS), then its shape (resolve.md:86,
+        // INVALID_DID_DOCUMENT), and only then its structure (resolve.md:101,
+        // and the Beacon Address parse of resolve.md:136, both
+        // INVALID_DID_DOCUMENT), before it is bridged into an initial document
+        // by substituting this DID's own identifier.
+        // With no sidecar, or one that holds no genesis document, there is
+        // nothing to judge: `from_did`, which has no CAS to ask, names that
+        // outcome MISSING_GENESIS_DOCUMENT (resolve.md:87), while
+        // `Document::resolve` asks the caller for the content `genesis_bytes`
+        // names.
+        let Some(genesis) = resolution_options
+            .sidecar_data
+            .as_ref()
+            .and_then(|data| data.genesis_document.as_ref())
+        else {
+            return Ok(None);
+        };
         let initial_document =
-            if let Some(doc) = sidecar.and_then(|data| data.initial_document.as_ref()) {
-                doc.sidecar_initial_validation(did, hash)?
-            } else if let Some(genesis) = sidecar.and_then(|data| data.genesis_document.as_ref()) {
-                initial_from_genesis_value(did, hash, genesis, GenesisOrigin::Sidecar)?
-            } else {
-                return Ok(None);
-            };
+            initial_from_genesis_value(did, hash, genesis, GenesisOrigin::Sidecar)?;
 
         // Step 3: Validate conformant DID document according to the DID Core 1.1 specification
         // The document bounds are checked twice: `into_initial` refuses an
         // intermediate document already past them before substitution, and
-        // `genesis_for_resolve` checks the initial document
-        // returned here exactly (`check_genesis_bounds`, also covering the
-        // in-memory shortcut).
+        // `genesis_for_resolve` checks the initial document returned here
+        // exactly (`check_genesis_bounds`).
 
         // todo: Add a function to validate DID document conformance
 
         Ok(Some(initial_document))
-    }
-
-    /// The in-memory `initial_document` sidecar shortcut's check: recover the
-    /// genesis document by reversing the placeholder substitution and require
-    /// its hash to be `hash`, the DID's genesis bytes (`INVALID_OPTIONS`, as for
-    /// a sidecar `genesisDocument`, resolve.md:86), and then its `id` to be
-    /// `did` (`INVALID_DID_DOCUMENT`, resolve.md:101). The reversal replaces
-    /// the document's own `id`, so a genesis document substituted with another
-    /// DID passes the hash check and is refused by the second. The spec-form
-    /// `genesisDocument` path hashes the shipped document itself in
-    /// `external_genesis`.
-    pub(super) fn sidecar_initial_validation(
-        &self,
-        did: &Did,
-        hash: Sha256Hash,
-    ) -> Result<Self, Btcr2Error> {
-        let intermediate_doc = IntermediateDocument::from_initial(self)?;
-
-        // Canonicalize the JSON doc to get a hash
-        let hash_bytes = genesis_hash(&intermediate_doc)?;
-
-        if hash_bytes != hash {
-            return Err(Btcr2Error::invalid_options(
-                "sidecar initial DID document does not match the DID's genesis hash: \
-                 the intermediate document's JCS SHA-256 differs from the hash committed \
-                 in the identifier"
-                    .to_string(),
-            ));
-        }
-        check_genesis_id(self, did)?;
-        Ok(self.clone())
     }
 }
 
@@ -525,27 +487,6 @@ impl IntermediateDocument {
         let initial = InitialDocument::from_json_value(json_data).map_err(not_conformant)?;
         check_genesis_id(&initial, did)?;
         Ok(initial)
-    }
-
-    /// The inverse of [`IntermediateDocument::into_initial`]: every occurrence
-    /// of the document's DID replaced with the `did:btcr2:_` placeholder, by
-    /// the same literal text replacement. Used by the in-memory
-    /// `initial_document` sidecar shortcut to recover the genesis document it
-    /// was bound from; the spec-form `genesisDocument` path hashes the
-    /// shipped document directly and never needs this.
-    ///
-    /// This reverse replacement is not a specification step, so it serializes
-    /// with serde_json; every hash taken of its result re-canonicalizes it.
-    pub(crate) fn from_initial(initial_doc: &InitialDocument) -> Result<Self, Btcr2Error> {
-        let did = &initial_doc.fields.id;
-        let text = serde_json::to_string(&initial_doc.json_data).map_err(|e| {
-            Btcr2Error::invalid_did_document("document does not serialize").with_source(e)
-        })?;
-        let json_data = replace_text(&text, did.encode(), DID_PLACEHOLDER)?;
-
-        let service = initial_doc.fields.service.clone();
-
-        Ok(Self { service, json_data })
     }
 }
 

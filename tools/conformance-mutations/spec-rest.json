@@ -292,8 +292,7 @@
    }
   ],
   "tests": [
-   "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
-   "document::tests::genesis::sidecar_initial_validation_refuses_an_initial_document_whose_id_is_another_did"
+   "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve"
   ]
  },
  {

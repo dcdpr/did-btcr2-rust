@@ -2089,8 +2089,7 @@ const CURATED: &[ConformanceRow] = &[
         // none, so they answer not available and the resolution is
         // MISSING_GENESIS_DOCUMENT.
         // A genesis document whose `id` is not the DID once the placeholder is
-        // replaced is INVALID_DID_DOCUMENT, on create, on resolve and through
-        // the sidecar's initial-document shortcut.
+        // replaced is INVALID_DID_DOCUMENT, on create and on resolve.
         status: Status::Covered {
             tests: &[
                 "document::tests::parsing::test_from_external_intermediate",
@@ -2100,7 +2099,6 @@ const CURATED: &[ConformanceRow] = &[
                 "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
                 "document::tests::genesis::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
                 "document::tests::genesis::an_escaped_placeholder_key_that_collides_with_the_did_is_refused",
-                "document::tests::genesis::sidecar_initial_validation_refuses_an_initial_document_whose_id_is_another_did",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
@@ -2109,7 +2107,6 @@ const CURATED: &[ConformanceRow] = &[
                         "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
                         "document::tests::genesis::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
                         "document::tests::genesis::an_escaped_placeholder_key_that_collides_with_the_did_is_refused",
-                        "document::tests::genesis::sidecar_initial_validation_refuses_an_initial_document_whose_id_is_another_did",
                     ],
                 )],
             },

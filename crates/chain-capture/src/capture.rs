@@ -206,11 +206,10 @@ pub enum CaptureError {
 /// always builds the update lookup table, and it sets `genesisDocument` from the
 /// wire field, which the external-resolve path bridges into the initial document
 /// itself (`external_genesis`; the core crate's
-/// `resolve_external_bridges_genesis_document_from_serde_path` proves it, and the
-/// in-memory `initial_document` field is documented there as the legacy shortcut).
+/// `resolve_external_bridges_genesis_document_from_serde_path` proves it).
 ///
-/// Do NOT parse `genesisDocument` into an intermediate document and set the
-/// in-memory initial document by hand. If capture and replay assembled options
+/// Do NOT parse `genesisDocument` or rewrite it here: the sidecar goes to the
+/// core as the vector ships it. If capture and replay assembled options
 /// differently, capture would validate a path replay never takes, and the
 /// refuse-to-write gate could bless a fixture the suite then fails on.
 ///
@@ -984,10 +983,9 @@ mod tests {
     /// The sidecar data inside a set of options, rendered two ways.
     ///
     /// The wire view is `SidecarData`'s own `Serialize` (the four spec fields).
-    /// The debug view is the only public window onto the two NON-wire fields —
-    /// the update lookup table the resolver's hot path reads, and the legacy
-    /// in-memory initial document this assembly must leave alone — both of which
-    /// are crate-private in the core with no accessor.
+    /// The debug view is the only public window onto the NON-wire update lookup
+    /// table the resolver's hot path reads, which is crate-private in the core
+    /// with no accessor.
     fn sidecar_views(options: &ResolutionOptions) -> (Value, String) {
         let data = options
             .sidecar_data
@@ -1551,7 +1549,7 @@ mod tests {
     }
 
     #[test]
-    fn a_genesis_document_sidecar_sets_the_wire_field_and_not_the_legacy_one() {
+    fn a_genesis_document_sidecar_is_carried_through_verbatim() {
         if !targets::test_suite_present() {
             return;
         }
@@ -1571,13 +1569,6 @@ mod tests {
         assert!(
             debug.contains("genesis_document: Some("),
             "the wire genesis document is set: {debug}"
-        );
-        assert!(
-            debug.contains("initial_document: None"),
-            "the legacy in-memory initial document is left untouched — the external \
-             resolve path bridges the genesis document itself, and building an \
-             intermediate document here would be an assembly the replay never takes: \
-             {debug}"
         );
     }
 
@@ -1634,7 +1625,6 @@ mod tests {
                 hex::encode(hash)
             );
         }
-        assert!(debug.contains("initial_document: None"), "{debug}");
     }
 
     #[test]
