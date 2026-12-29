@@ -1508,7 +1508,7 @@ mod tests {
         let foreign = beacon_id(&genesis, 0);
         let signed = genesis
             .construct_signed_update(
-                benign_patch(&vm_id),
+                benign_patch(),
                 NonZeroU64::new(2).expect("2 is non-zero"),
                 &vm_id,
                 test_update_sk(),
@@ -2060,13 +2060,16 @@ mod tests {
 
         let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"));
         let (doc, did, _vm_id) = created_doc(&client);
-        let patched_value = update.as_ref()["patch"][0]["value"]
+        let signer = update.as_ref()["proof"]["verificationMethod"]
             .as_str()
-            .expect("the fixture patch adds a string value");
-        assert!(
-            patched_value.starts_with(did.encode()),
-            "the fixture was minted for a different DID: {patched_value} vs {}",
-            did.encode()
+            .expect("the fixture proof names its verification method");
+        let (signer_did, _fragment) = signer
+            .split_once('#')
+            .expect("the verification method id has a fragment");
+        assert_eq!(
+            signer_did,
+            did.encode(),
+            "the fixture was minted for a different DID"
         );
 
         let announcing = doc
@@ -3686,11 +3689,11 @@ mod tests {
         (sk, pk)
     }
 
-    /// A benign update patch that appends the vm id to `assertionMethod` (keeps
+    /// A benign update patch that removes `capabilityDelegation` (keeps
     /// the document conformant; matches the core's `benign_patch`).
-    fn benign_patch(vm_id: &str) -> Patch {
+    fn benign_patch() -> Patch {
         serde_json::from_value(serde_json::json!([
-            {"op": "add", "path": "/assertionMethod/-", "value": vm_id}
+            {"op": "remove", "path": "/capabilityDelegation"}
         ]))
         .expect("benign patch is valid RFC-6902")
     }
@@ -3721,7 +3724,7 @@ mod tests {
         let txid = client
             .update(
                 &doc,
-                benign_patch(&vm_id),
+                benign_patch(),
                 &vm_id,
                 test_update_sk(),
                 sk,
@@ -3754,7 +3757,7 @@ mod tests {
         let v2 = NonZeroU64::new(2).expect("2 is non-zero");
 
         let update = doc
-            .construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
+            .construct_signed_update(benign_patch(), v2, &vm_id, test_update_sk())
             .expect("a signed update constructs against the genesis document");
 
         let pinned = serde_json::json!(did_btcr2::UPDATE_CONTEXT);
@@ -3785,7 +3788,7 @@ mod tests {
         let err = client
             .update(
                 &doc,
-                benign_patch(&vm_id),
+                benign_patch(),
                 &vm_id,
                 test_update_sk(),
                 sk,
@@ -3857,7 +3860,7 @@ mod tests {
         let err = client
             .update(
                 &doc,
-                benign_patch(&vm_id),
+                benign_patch(),
                 &vm_id,
                 test_update_sk(),
                 sk,
@@ -3892,7 +3895,7 @@ mod tests {
         let tx = good
             .build_update_tx(
                 &doc,
-                doc.construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
+                doc.construct_signed_update(benign_patch(), v2, &vm_id, test_update_sk())
                     .expect("a signed update constructs"),
                 &beacon_id(&doc, 1),
                 Fee::Absolute(1_000),
@@ -3918,7 +3921,7 @@ mod tests {
             );
             let built = bad.build_update_tx(
                 &doc,
-                doc.construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
+                doc.construct_signed_update(benign_patch(), v2, &vm_id, test_update_sk())
                     .expect("a signed update constructs"),
                 &beacon_id(&doc, 1),
                 Fee::Absolute(1_000),
@@ -3988,7 +3991,7 @@ mod tests {
         let v2 = NonZeroU64::new(2).expect("2 is non-zero");
 
         let signed = doc
-            .construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
+            .construct_signed_update(benign_patch(), v2, &vm_id, test_update_sk())
             .expect("a signed update constructs against the genesis document");
         let tx = client
             .build_update_tx(
@@ -4036,7 +4039,7 @@ mod tests {
         let v2 = NonZeroU64::new(2).expect("2 is non-zero");
 
         let signed = doc
-            .construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
+            .construct_signed_update(benign_patch(), v2, &vm_id, test_update_sk())
             .expect("a signed update constructs against the genesis document");
         let tx = client
             .build_update_tx(
@@ -4117,7 +4120,7 @@ mod tests {
             for index in [1, 2] {
                 let (edited, service_id) = with_beacon_type(&genesis, index, type_str);
                 let signed = edited
-                    .construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
+                    .construct_signed_update(benign_patch(), v2, &vm_id, test_update_sk())
                     .expect("a signed update constructs against the edited document");
                 let err = client
                     .build_update_tx(
@@ -4156,7 +4159,7 @@ mod tests {
 
         let updated = client.update(
             &edited,
-            benign_patch(&vm_id),
+            benign_patch(),
             &vm_id,
             test_update_sk(),
             test_secret_key(),
@@ -4204,7 +4207,7 @@ mod tests {
         // beacon at index 0 of the same document still builds.
         let v2 = NonZeroU64::new(2).expect("2 is non-zero");
         let signed = edited
-            .construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
+            .construct_signed_update(benign_patch(), v2, &vm_id, test_update_sk())
             .expect("a signed update constructs against the edited document");
         client
             .build_update_tx(
@@ -4236,7 +4239,7 @@ mod tests {
         assert_ne!(foreign, beacon_id(&genesis, 1), "the DIDs differ");
         let v2 = NonZeroU64::new(2).expect("2 is non-zero");
         let signed = genesis
-            .construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
+            .construct_signed_update(benign_patch(), v2, &vm_id, test_update_sk())
             .expect("a signed update constructs against the genesis document");
         let err = client
             .build_update_tx(
@@ -4302,7 +4305,7 @@ mod tests {
 
         let v2 = NonZeroU64::new(2).expect("2 is non-zero");
         let signed = doc_b
-            .construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
+            .construct_signed_update(benign_patch(), v2, &vm_id, test_update_sk())
             .expect("a signed update constructs against B's document");
         let err = client
             .build_update_tx(
@@ -4338,7 +4341,7 @@ mod tests {
         assert_eq!(doubled.beacons().count(), 4);
         let v2 = NonZeroU64::new(2).expect("2 is non-zero");
         let signed = doubled
-            .construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
+            .construct_signed_update(benign_patch(), v2, &vm_id, test_update_sk())
             .expect("a signed update constructs against the doubled document");
         let p2wpkh = beacon_id(&doubled, 1);
         let err = client
@@ -4371,7 +4374,7 @@ mod tests {
         let v2 = NonZeroU64::new(2).expect("2 is non-zero");
 
         let signed = doc
-            .construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
+            .construct_signed_update(benign_patch(), v2, &vm_id, test_update_sk())
             .expect("a signed update constructs against the genesis document");
         // A rate fee drives the two-build measure-then-rebuild path.
         let tx = client
@@ -4412,7 +4415,7 @@ mod tests {
         let v2 = NonZeroU64::new(2).expect("2 is non-zero");
 
         let signed = doc
-            .construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
+            .construct_signed_update(benign_patch(), v2, &vm_id, test_update_sk())
             .expect("a signed update constructs against the genesis document");
 
         let err = client
@@ -4456,7 +4459,7 @@ mod tests {
         let v2 = NonZeroU64::new(2).expect("2 is non-zero");
 
         let signed = doc
-            .construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
+            .construct_signed_update(benign_patch(), v2, &vm_id, test_update_sk())
             .expect("a signed update constructs against the genesis document");
 
         let err = client
@@ -4511,7 +4514,7 @@ mod tests {
         let v2 = NonZeroU64::new(2).expect("2 is non-zero");
 
         let signed = doc
-            .construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
+            .construct_signed_update(benign_patch(), v2, &vm_id, test_update_sk())
             .expect("a signed update constructs against the genesis document");
 
         // The P2TR beacon (idx 2) is derived from the DID key, so the test key
@@ -4597,7 +4600,7 @@ mod tests {
         let v2 = NonZeroU64::new(2).expect("2 is non-zero");
 
         let signed = doc
-            .construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
+            .construct_signed_update(benign_patch(), v2, &vm_id, test_update_sk())
             .expect("a signed update constructs against the genesis document");
 
         // The P2TR beacon (idx 2) is derived from the DID key, so the test key
@@ -4683,7 +4686,7 @@ mod tests {
         let err = client
             .update(
                 &deactivated,
-                benign_patch(&vm_id),
+                benign_patch(),
                 &vm_id,
                 test_update_sk(),
                 sk,
@@ -4714,7 +4717,7 @@ mod tests {
         let err = client
             .update(
                 &doc,
-                benign_patch(&vm_id),
+                benign_patch(),
                 &vm_id,
                 test_update_sk(),
                 sk,
@@ -4777,7 +4780,7 @@ mod tests {
         let (doc, did, vm_id) = created_doc(&client);
         let update = doc
             .construct_signed_update(
-                benign_patch(&vm_id),
+                benign_patch(),
                 NonZeroU64::new(2).expect("2 is non-zero"),
                 &vm_id,
                 test_update_sk(),
@@ -4810,7 +4813,7 @@ mod tests {
         let vm_id = format!("{}#key-0", did.encode());
         let update = doc
             .construct_signed_update(
-                benign_patch(&vm_id),
+                benign_patch(),
                 NonZeroU64::new(2).expect("2 is non-zero"),
                 &vm_id,
                 test_update_sk(),
@@ -4852,10 +4855,14 @@ mod tests {
             .expect("the first update applies from the sidecar");
         assert_eq!(result.document_metadata.version_id.get(), 2);
         let vm_id = format!("{}#key-0", did.encode());
+        let second_patch: Patch = serde_json::from_value(serde_json::json!([
+            {"op": "remove", "path": "/authentication"}
+        ]))
+        .expect("the patch is valid RFC 6902");
         let u3 = result
             .document
             .construct_signed_update(
-                benign_patch(&vm_id),
+                second_patch,
                 NonZeroU64::new(3).expect("3 is non-zero"),
                 &vm_id,
                 test_update_sk(),
@@ -5007,7 +5014,7 @@ mod tests {
         let u2 = after_u1
             .document
             .construct_signed_update(
-                benign_patch(&vm_id),
+                benign_patch(),
                 NonZeroU64::new(3).expect("3 is non-zero"),
                 &vm_id,
                 test_update_sk(),
@@ -5121,7 +5128,7 @@ mod tests {
         let (doc, _did, vm_id) =
             created_doc(&Client::new("http://unused".to_string(), Untouchable));
         let other_patch: Patch = serde_json::from_value(serde_json::json!([
-            {"op": "add", "path": "/authentication/-", "value": vm_id}
+            {"op": "remove", "path": "/authentication"}
         ]))
         .expect("the patch is valid RFC 6902");
         let other = doc
@@ -5395,7 +5402,7 @@ mod tests {
         let vm_id = format!("{}#key-0", did.encode());
         let update = doc
             .construct_signed_update(
-                benign_patch(&vm_id),
+                benign_patch(),
                 NonZeroU64::new(2).expect("2 is non-zero"),
                 &vm_id,
                 test_update_sk(),

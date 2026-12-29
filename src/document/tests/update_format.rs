@@ -10,7 +10,7 @@ use crate::zcap::dereference_root_capability;
 #[test]
 fn data_integrity_config_shape() {
     let (did, vm_id, _initial, document) = source_documents();
-    let patch = benign_patch(&vm_id);
+    let patch = benign_patch();
     let version = NonZeroU64::new(2).expect("2 is non-zero");
 
     let update = document
@@ -97,7 +97,7 @@ fn data_integrity_config_is_the_full_literal() {
     );
     let version = NonZeroU64::new(2).expect("2 is non-zero");
     let update = document
-        .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+        .construct_signed_update(benign_patch(), version, &vm_id, source_secret_key())
         .expect("construction must succeed");
 
     let mut proof = serde_json::to_value(&update.proof).expect("proof serializes");
@@ -130,7 +130,7 @@ fn data_integrity_config_is_the_full_literal() {
 #[test]
 fn proof_value_is_base58btc_64_bytes() {
     let (_did, vm_id, _initial, document) = source_documents();
-    let patch = benign_patch(&vm_id);
+    let patch = benign_patch();
     let version = NonZeroU64::new(2).expect("2 is non-zero");
 
     let update = document
@@ -159,7 +159,7 @@ fn proof_value_is_base58btc_64_bytes() {
 #[test]
 fn wrong_target_version_id_fails_round_trip() {
     let (_did, vm_id, _initial, document) = source_documents();
-    let patch = benign_patch(&vm_id);
+    let patch = benign_patch();
     let version = NonZeroU64::new(1).expect("1 is non-zero");
 
     let update = document
@@ -210,7 +210,7 @@ fn bless_or_assert(produced: &str, golden_path: &str) {
 #[test]
 fn golden_signed_update_bytes() {
     let (_did, vm_id, _initial, document) = source_documents();
-    let patch = benign_patch(&vm_id);
+    let patch = benign_patch();
     let version = NonZeroU64::new(2).expect("2 is non-zero");
 
     let update = document
@@ -284,7 +284,7 @@ fn golden_cross_implementation_signed_update_bytes() {
     const NEAREST: u64 = 9_007_199_254_740_992;
     let (_did, vm_id, initial, document) = source_documents();
     let patch_with = |n: u64| -> Patch {
-        let mut ops = serde_json::to_value(benign_patch(&vm_id)).expect("a patch serializes");
+        let mut ops = serde_json::to_value(benign_patch()).expect("a patch serializes");
         ops.as_array_mut()
             .expect("a patch is an array")
             .push(serde_json::json!({

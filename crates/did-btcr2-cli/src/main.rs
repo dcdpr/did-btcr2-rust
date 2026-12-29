@@ -3628,8 +3628,7 @@ mod tests {
         let _ = std::fs::remove_file(&sc_path);
         std::fs::write(
             &patch_path,
-            serde_json::json!([{"op": "add", "path": "/assertionMethod/-", "value": vm_id}])
-                .to_string(),
+            serde_json::json!([{"op": "remove", "path": "/capabilityDelegation"}]).to_string(),
         )
         .expect("write patch file");
 
@@ -4407,8 +4406,7 @@ mod tests {
         ));
         std::fs::write(
             &patch_path,
-            serde_json::json!([{"op": "add", "path": "/assertionMethod/-", "value": vm_id}])
-                .to_string(),
+            serde_json::json!([{"op": "remove", "path": "/capabilityDelegation"}]).to_string(),
         )
         .expect("write patch file");
 
@@ -4483,8 +4481,7 @@ mod tests {
         let v3_path = dir.join(format!("did-btcr2-cli-rt-v3-{pid}.json"));
         std::fs::write(
             &patch_path,
-            serde_json::json!([{"op": "add", "path": "/assertionMethod/-", "value": vm_id}])
-                .to_string(),
+            serde_json::json!([{"op": "remove", "path": "/capabilityDelegation"}]).to_string(),
         )
         .expect("write patch file");
 
@@ -4592,8 +4589,7 @@ mod tests {
         let sc_path = dir.join(format!("did-btcr2-cli-declined-sidecar-{pid}.json"));
         std::fs::write(
             &patch_path,
-            serde_json::json!([{"op": "add", "path": "/assertionMethod/-", "value": vm_id}])
-                .to_string(),
+            serde_json::json!([{"op": "remove", "path": "/capabilityDelegation"}]).to_string(),
         )
         .expect("write patch file");
         // Ensure a stale file from a prior run does not mask the assertion.
@@ -4647,8 +4643,7 @@ mod tests {
         let p = dir.join(format!("did-btcr2-cli-samepath-sidecar-{pid}.json"));
         std::fs::write(
             &patch_path,
-            serde_json::json!([{"op": "add", "path": "/assertionMethod/-", "value": vm_id}])
-                .to_string(),
+            serde_json::json!([{"op": "remove", "path": "/capabilityDelegation"}]).to_string(),
         )
         .expect("write patch file");
 
@@ -4959,8 +4954,7 @@ mod tests {
         ));
         std::fs::write(
             &patch_path,
-            serde_json::json!([{"op": "add", "path": "/assertionMethod/-", "value": vm_id}])
-                .to_string(),
+            serde_json::json!([{"op": "remove", "path": "/capabilityDelegation"}]).to_string(),
         )
         .expect("write patch file");
 
@@ -6332,7 +6326,7 @@ mod tests {
             let (did, vm_id) = genesis_did(&client);
             let patch = temp_file(
                 "patch",
-                serde_json::json!([{"op": "add", "path": "/assertionMethod/-", "value": vm_id}])
+                serde_json::json!([{"op": "remove", "path": "/capabilityDelegation"}])
                     .to_string()
                     .as_bytes(),
             );
@@ -6535,7 +6529,7 @@ mod tests {
                     let patch = temp_file(
                         "patch",
                         serde_json::json!([
-                            {"op": "add", "path": "/assertionMethod/-", "value": vm_id}
+                            {"op": "remove", "path": "/capabilityDelegation"}
                         ])
                         .to_string()
                         .as_bytes(),
@@ -6636,9 +6630,8 @@ mod tests {
                 // A repeated `op`: the typed parse refuses it too, as a JSON
                 // error; the check reports it as a repeat, naming the pointer.
                 (
-                    format!(
-                        r#"[{{"op": "add", "op": "add", "path": "/assertionMethod/-", "value": "{vm_id}"}}]"#
-                    ),
+                    r#"[{"op": "remove", "op": "remove", "path": "/capabilityDelegation"}]"#
+                        .to_string(),
                     "/0/op",
                 ),
             ] {
@@ -6712,7 +6705,7 @@ mod tests {
                 (serde_json::json!([["add", "/x", 1]]), 0),
                 (
                     serde_json::json!([
-                        {"op": "add", "path": "/assertionMethod/-", "value": vm_id},
+                        {"op": "remove", "path": "/capabilityDelegation"},
                         ["remove", "/x"]
                     ]),
                     1,
@@ -7192,7 +7185,7 @@ mod tests {
 
     // ── an earlier announcement that is not processed yet ───────────────────
 
-    /// A DID whose first update (U1, a `/assertionMethod/-` patch) was
+    /// A DID whose first update (U1, which removes `capabilityDelegation`) was
     /// broadcast with the chain tip at 100 and mined at height 100, so it has
     /// one confirmation. `sidecar` is the file `execute_write` emitted for U1,
     /// and `u1_hash` is the lowercase hex of U1's JSON Document Hash, read
@@ -7214,7 +7207,7 @@ mod tests {
         let (did, vm_id) = genesis_did(&client);
         let patch = temp_file(
             "u1-patch",
-            serde_json::json!([{"op": "add", "path": "/assertionMethod/-", "value": vm_id}])
+            serde_json::json!([{"op": "remove", "path": "/capabilityDelegation"}])
                 .to_string()
                 .as_bytes(),
         );
@@ -7275,11 +7268,12 @@ mod tests {
         }
     }
 
-    /// A second update's patch file (`/authentication/-`), distinct from U1's.
-    fn second_patch(a: &AnnouncedOnce) -> PathBuf {
+    /// A second update's patch file, which removes `authentication`: the member
+    /// U1 removes is gone by then.
+    fn second_patch() -> PathBuf {
         temp_file(
             "u2-patch",
-            serde_json::json!([{"op": "add", "path": "/authentication/-", "value": a.vm_id}])
+            serde_json::json!([{"op": "remove", "path": "/authentication"}])
                 .to_string()
                 .as_bytes(),
         )
@@ -7336,7 +7330,7 @@ mod tests {
     fn update_refuses_while_an_earlier_announcement_is_unprocessed() {
         let a = announce_once();
         a.state.tip.set(102);
-        let patch = second_patch(&a);
+        let patch = second_patch();
         let out = unique_temp_path("u2-sidecar-out");
         let result = execute_write(
             &a.client,
@@ -7397,7 +7391,7 @@ mod tests {
             }
             std::fs::write(&a.sidecar, text).expect("the sidecar is rewritten");
 
-            let patch = second_patch(&a);
+            let patch = second_patch();
             let out = unique_temp_path("u2-malformed-sidecar-out");
             let result = execute_write(
                 &a.client,
@@ -7439,7 +7433,7 @@ mod tests {
             .insert(0, malformed);
         std::fs::write(&a.sidecar, input.to_string()).expect("the sidecar is rewritten");
 
-        let patch = second_patch(&a);
+        let patch = second_patch();
         let out = unique_temp_path("malformed-sidecar-out");
         let result = execute_write(
             &a.client,
@@ -7468,7 +7462,7 @@ mod tests {
     fn dry_run_refuses_while_an_earlier_announcement_is_unprocessed() {
         let a = announce_once();
         a.state.tip.set(102);
-        let patch = second_patch(&a);
+        let patch = second_patch();
         let result = execute_write(
             &a.client,
             second_write(&a, Some(patch.clone()), true, MinConf::new(4), None),
@@ -7512,7 +7506,7 @@ mod tests {
         let a = announce_once();
         a.state.tip.set(110);
         a.state.mine_height.set(110);
-        let patch = second_patch(&a);
+        let patch = second_patch();
         let out = unique_temp_path("u2-sidecar-out");
         let result = execute_write(
             &a.client,

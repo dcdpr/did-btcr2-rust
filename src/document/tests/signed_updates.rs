@@ -42,7 +42,7 @@ fn a_key_based_did_without_a_bitcoin_network_is_an_internal_error() {
 #[test]
 fn construct_signed_update_round_trips() {
     let (_did, vm_id, initial, document) = source_documents();
-    let patch = benign_patch(&vm_id);
+    let patch = benign_patch();
     let version = NonZeroU64::new(2).expect("2 is non-zero");
 
     let update = document
@@ -151,7 +151,7 @@ fn deactivate_then_construct_rejected() {
 #[test]
 fn update_rejects_unknown_vm() {
     let (did, _vm_id, _initial, document) = source_documents();
-    let patch = benign_patch(&format!("{}#initialKey", did.encode()));
+    let patch = benign_patch();
     let version = NonZeroU64::new(2).expect("2 is non-zero");
 
     let unknown = format!("{}#does-not-exist", did.encode());
@@ -213,7 +213,7 @@ fn apply_update_rejects_vm_not_in_capability_invocation() {
     // A valid signed update against the conformant genesis document (its
     // capabilityInvocation DOES contain vm_id, so construction succeeds).
     let update = document
-        .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+        .construct_signed_update(benign_patch(), version, &vm_id, source_secret_key())
         .expect("a valid signed update is produced");
 
     // Build the apply target: same id and same verificationMethod (so the
@@ -425,7 +425,7 @@ fn update_rejects_vm_not_in_capability_invocation() {
     json["capabilityInvocation"] = serde_json::json!([other_vm_id]);
 
     let document = Document::from_json_value(json).expect("document is conformant");
-    let patch = benign_patch(&vm_id);
+    let patch = benign_patch();
     let version = NonZeroU64::new(2).expect("2 is non-zero");
 
     let err = document
@@ -462,12 +462,12 @@ fn a_patch_that_retypes_the_signing_method_applies_and_it_signs_no_more() {
     let refused = "the invoking verification method's type is JsonWebKey2020, not Multikey";
     let v3 = NonZeroU64::new(3).expect("3 is non-zero");
     let err = Document::from(target.clone())
-        .construct_signed_update(benign_patch(&vm_id), v3, &vm_id, source_secret_key())
+        .construct_signed_update(benign_patch(), v3, &vm_id, source_secret_key())
         .expect_err("the retyped method cannot sign");
     assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
     assert_eq!(err.detail(), refused);
 
-    let later_patch = benign_patch(&vm_id);
+    let later_patch = benign_patch();
     let mut later_value = target.as_ref().clone();
     json_patch::patch(&mut later_value, &later_patch).expect("the patch applies");
     let later = hand_signed_update(
@@ -517,7 +517,7 @@ fn an_update_may_empty_capability_invocation_and_no_later_update_applies() {
     // the patch removed. Its sourceHash is the patched document's hash and
     // its targetHash is the patched result, so neither hash check is what
     // refuses it.
-    let later_patch = benign_patch(&vm_id);
+    let later_patch = benign_patch();
     let mut later_value = target.as_ref().clone();
     json_patch::patch(&mut later_value, &later_patch)
         .expect("the benign patch applies to the patched document");
@@ -646,7 +646,7 @@ fn relationship_entry_rejects_non_string_public_key_multibase() {
 #[test]
 fn update_rejects_key_mismatch() {
     let (_did, vm_id, _initial, document) = source_documents();
-    let patch = benign_patch(&vm_id);
+    let patch = benign_patch();
     let version = NonZeroU64::new(2).expect("2 is non-zero");
 
     // A different, valid key than the one matching the method.
@@ -682,7 +682,7 @@ fn construct_rejects_deactivated_document() {
     let document =
         Document::from_json_value(json).expect("a deactivated document is still conformant");
 
-    let patch = benign_patch(&vm_id);
+    let patch = benign_patch();
     let version = NonZeroU64::new(2).expect("2 is non-zero");
 
     let err = document
@@ -710,7 +710,7 @@ fn apply_rejects_deactivated_document() {
     // document so the update itself is well-formed; the rejection must come
     // purely from the target document being deactivated.
     let (did, vm_id, _initial, document) = source_documents();
-    let patch = benign_patch(&vm_id);
+    let patch = benign_patch();
     let version = NonZeroU64::new(2).expect("2 is non-zero");
     let update = document
         .construct_signed_update(patch, version, &vm_id, source_secret_key())
@@ -858,7 +858,7 @@ fn update_rejects_id_change_to_a_non_btcr2_id() {
 fn update_does_not_mutate_self() {
     let (_did, vm_id, _initial, document) = source_documents();
     let before = document.hash().unwrap();
-    let patch = benign_patch(&vm_id);
+    let patch = benign_patch();
     let version = NonZeroU64::new(2).expect("2 is non-zero");
 
     let _update = document

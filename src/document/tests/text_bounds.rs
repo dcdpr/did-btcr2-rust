@@ -17,7 +17,7 @@ fn echoed_document_and_update_text_is_bounded() {
     let (did, vm_id, _initial, document) = source_documents();
     let version = NonZeroU64::new(2).expect("2 is non-zero");
     let signed = document
-        .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+        .construct_signed_update(benign_patch(), version, &vm_id, source_secret_key())
         .expect("a valid signed update is produced");
 
     let failing: Patch =

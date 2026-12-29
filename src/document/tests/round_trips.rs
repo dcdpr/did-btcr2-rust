@@ -24,7 +24,7 @@ fn announce_round_trip() {
     let version = NonZeroU64::new(2).expect("2 is non-zero");
 
     // Build a real signed update against the genesis document.
-    let patch = benign_patch(&vm_id);
+    let patch = benign_patch();
     let update = document
         .construct_signed_update(patch, version, &vm_id, source_secret_key())
         .expect("a valid signed update is produced against the genesis document");
@@ -140,7 +140,7 @@ fn duplicate_signals_do_not_raise_false_late_publishing() {
     // Update #1 (v2) against the genesis document.
     let v2 = NonZeroU64::new(2).expect("2 is non-zero");
     let update1 = genesis_doc
-        .construct_signed_update(benign_patch(&vm_id), v2, &vm_id, source_secret_key())
+        .construct_signed_update(benign_patch(), v2, &vm_id, source_secret_key())
         .expect("update #1 constructs against the genesis document");
 
     // Apply #1 to get the contemporary document for update #2.
@@ -150,10 +150,16 @@ fn duplicate_signals_do_not_raise_false_late_publishing() {
         .expect("update #1 applies to the genesis document");
     let doc_after_update1 = Document::from(after_update1);
 
-    // Update #2 (v3) against the post-update-1 document (another benign patch).
+    // Update #2 (v3) against the post-update-1 document. The benign patch
+    // removes `capabilityDelegation`, which is gone by now, so this one removes
+    // `authentication`.
+    let second_patch: Patch = serde_json::from_value(serde_json::json!([
+        {"op": "remove", "path": "/authentication"}
+    ]))
+    .expect("the patch is valid RFC 6902");
     let v3 = NonZeroU64::new(3).expect("3 is non-zero");
     let update2 = doc_after_update1
-        .construct_signed_update(benign_patch(&vm_id), v3, &vm_id, source_secret_key())
+        .construct_signed_update(second_patch, v3, &vm_id, source_secret_key())
         .expect("update #2 constructs against the post-update-1 document");
 
     // Announce both from the P2WPKH default beacon and bridge each twice
@@ -287,7 +293,7 @@ fn create_update_deactivate_reresolve() {
     // genesis document (so source_hash == genesis.hash()).
     let v2 = NonZeroU64::new(2).expect("2 is non-zero");
     let update1 = genesis_doc
-        .construct_signed_update(benign_patch(&vm_id), v2, &vm_id, source_secret_key())
+        .construct_signed_update(benign_patch(), v2, &vm_id, source_secret_key())
         .expect("update #1 constructs against the genesis document");
 
     // Apply update #1 to obtain the contemporary document for update #2.

@@ -486,7 +486,7 @@ fn after_the_version_stop_a_known_expiring_update_on_an_added_beacon_needs_no_bl
         &Document::from(after2),
         &did,
         &vm_id,
-        &chain_benign_patch(&vm_id),
+        &chain_benign_patch(3),
         NonZeroU64::new(3).expect("3 is non-zero"),
     );
     assert!(

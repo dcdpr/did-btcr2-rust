@@ -70,12 +70,7 @@ fn a_document_holding_a_number_with_no_finite_double_is_refused() {
 fn construct_signed_update_refuses_a_target_version_id_no_double_holds() {
     let (_did, vm_id, _initial, document) = source_documents();
     let inexact = NonZeroU64::new(9_007_199_254_740_993).expect("non-zero");
-    match document.construct_signed_update(
-        benign_patch(&vm_id),
-        inexact,
-        &vm_id,
-        source_secret_key(),
-    ) {
+    match document.construct_signed_update(benign_patch(), inexact, &vm_id, source_secret_key()) {
         Err(e) if e.code() == ErrorCode::InvalidDidUpdate => {
             let detail = e.rendered_detail();
             assert!(
@@ -88,7 +83,7 @@ fn construct_signed_update_refuses_a_target_version_id_no_double_holds() {
 
     let exact = NonZeroU64::new(9_007_199_254_740_992).expect("non-zero");
     let update = document
-        .construct_signed_update(benign_patch(&vm_id), exact, &vm_id, source_secret_key())
+        .construct_signed_update(benign_patch(), exact, &vm_id, source_secret_key())
         .expect("a targetVersionId of 2^53 is I-JSON");
     assert_eq!(u64::from(update.target_version_id), 9_007_199_254_740_992);
 }
@@ -159,7 +154,7 @@ fn update_and_sidecar_refusals_keep_their_cause() {
     let (_did, vm_id, _initial, document) = source_documents();
     let inexact = NonZeroU64::new(9_007_199_254_740_993).expect("non-zero");
     let err = document
-        .construct_signed_update(benign_patch(&vm_id), inexact, &vm_id, source_secret_key())
+        .construct_signed_update(benign_patch(), inexact, &vm_id, source_secret_key())
         .expect_err("a targetVersionId of 2^53 + 1 is not I-JSON");
     assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
     assert_eq!(err.detail(), "the update is not I-JSON");

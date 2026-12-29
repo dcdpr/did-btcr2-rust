@@ -119,7 +119,7 @@ fn apply_update_accepts_embedded_capability_invocation() {
 
     let document = Document::from_json_value(json.clone()).expect("document is conformant");
     let update = document
-        .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+        .construct_signed_update(benign_patch(), version, &vm_id, source_secret_key())
         .expect("construction against the embedded shape succeeds");
 
     let mut target =
@@ -143,7 +143,7 @@ fn construct_signed_update_accepts_embedded_capability_invocation() {
 
     let document = Document::from_json_value(json).expect("document is conformant");
     let update = document
-        .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+        .construct_signed_update(benign_patch(), version, &vm_id, source_secret_key())
         .expect("an embedded capabilityInvocation object identifies the signing method");
     assert_eq!(update.proof.inner.verification_method, vm_id);
 }
@@ -159,7 +159,7 @@ fn apply_update_rejects_reference_to_missing_verification_method() {
     let (did, vm_id, _initial, document) = source_documents();
     let version = NonZeroU64::new(2).expect("2 is non-zero");
     let update = document
-        .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+        .construct_signed_update(benign_patch(), version, &vm_id, source_secret_key())
         .expect("a valid signed update is produced");
 
     for (label, methods) in [
@@ -207,7 +207,7 @@ fn construct_signed_update_rejects_reference_to_missing_verification_method() {
 
         let document = Document::from_json_value(json).expect("document is conformant");
         let err = document
-            .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+            .construct_signed_update(benign_patch(), version, &vm_id, source_secret_key())
             .expect_err("a dangling capabilityInvocation reference must be rejected");
         match err {
             e if e.code() == ErrorCode::InvalidDidUpdate => {
@@ -237,12 +237,7 @@ fn apply_update_resolves_relative_did_url() {
 
     let document = Document::from_json_value(json.clone()).expect("document is conformant");
     let update = document
-        .construct_signed_update(
-            benign_patch(&vm_id),
-            version,
-            "#initialKey",
-            source_secret_key(),
-        )
+        .construct_signed_update(benign_patch(), version, "#initialKey", source_secret_key())
         .expect("construction with a relative verificationMethod id succeeds");
     assert_eq!(
         update.proof.inner.verification_method,
@@ -270,12 +265,7 @@ fn construct_signed_update_resolves_relative_did_url() {
 
     let document = Document::from_json_value(json).expect("document is conformant");
     let update = document
-        .construct_signed_update(
-            benign_patch(&vm_id),
-            version,
-            "#initialKey",
-            source_secret_key(),
-        )
+        .construct_signed_update(benign_patch(), version, "#initialKey", source_secret_key())
         .expect("a relative verificationMethod id resolves against the document id");
     assert_eq!(
         update.proof.inner.verification_method,
@@ -292,7 +282,7 @@ fn apply_update_rejects_embedded_object_with_foreign_id() {
     let (did, vm_id, _initial, document) = source_documents();
     let version = NonZeroU64::new(2).expect("2 is non-zero");
     let update = document
-        .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+        .construct_signed_update(benign_patch(), version, &vm_id, source_secret_key())
         .expect("a valid signed update is produced");
 
     let other_id = format!("{}#other", did.encode());
@@ -409,7 +399,7 @@ fn relationship_arrays_accept_foreign_embedded_methods() {
     let version = NonZeroU64::new(2).expect("2 is non-zero");
     let document = Document::from_json_value(json.clone()).expect("document is conformant");
     let update = document
-        .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+        .construct_signed_update(benign_patch(), version, &vm_id, source_secret_key())
         .expect("construction alongside foreign embedded methods succeeds");
     let mut target =
         InitialDocument::from_json_value(json).expect("the apply target is conformant");
@@ -464,7 +454,7 @@ fn verification_method_array_accepts_foreign_methods() {
     let version = NonZeroU64::new(2).expect("2 is non-zero");
     let document = Document::from_json_value(json.clone()).expect("document is conformant");
     let update = document
-        .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+        .construct_signed_update(benign_patch(), version, &vm_id, source_secret_key())
         .expect("construction alongside foreign top-level methods succeeds");
     let mut target =
         InitialDocument::from_json_value(json).expect("the apply target is conformant");
@@ -555,7 +545,7 @@ fn assert_apply_refuses_the_signing_method(
     let (did, vm_id, _initial, document) = source_documents();
     let version = NonZeroU64::new(2).expect("2 is non-zero");
     let update = document
-        .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+        .construct_signed_update(benign_patch(), version, &vm_id, source_secret_key())
         .expect("a valid signed update is produced");
     for (shape, json) in with_changed_signing_method(&did, &vm_id, &change) {
         let mut target = InitialDocument::from_json_value(json)
@@ -594,7 +584,7 @@ fn assert_construct_refuses_the_signing_method(
         let document = Document::from_json_value(json)
             .unwrap_or_else(|e| panic!("{shape}: the source document parses: {e:?}"));
         let err = document
-            .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+            .construct_signed_update(benign_patch(), version, &vm_id, source_secret_key())
             .expect_err(&format!(
                 "{shape}: the signing method must be refused on build"
             ));
@@ -782,7 +772,7 @@ fn a_non_signing_method_of_another_type_parses_and_resolves() {
 
     let v3 = NonZeroU64::new(3).expect("3 is non-zero");
     let next = Document::from(resolved.clone())
-        .construct_signed_update(benign_patch(&vm_id), v3, &vm_id, source_secret_key())
+        .construct_signed_update(benign_patch(), v3, &vm_id, source_secret_key())
         .expect("the Multikey still signs");
     resolved
         .apply_update(&next, &AnnouncingBlock::fixed())
@@ -792,7 +782,7 @@ fn a_non_signing_method_of_another_type_parses_and_resolves() {
     // The JsonWebKey2020 carries the signing key, but cannot sign.
     let err = Document::from(resolved)
         .construct_signed_update(
-            benign_patch(&vm_id),
+            benign_patch(),
             NonZeroU64::new(4).expect("4 is non-zero"),
             &jwk_id,
             source_secret_key(),

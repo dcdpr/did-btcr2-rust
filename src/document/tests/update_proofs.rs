@@ -23,7 +23,7 @@ use super::*;
 #[test]
 fn test_apply_update_rejects_corrupted_proof_value() {
     let (_did, vm_id, _initial, document) = source_documents();
-    let patch = benign_patch(&vm_id);
+    let patch = benign_patch();
     let version = NonZeroU64::new(2).expect("2 is non-zero");
 
     // The golden signed update (identical bytes to golden_signed_update_bytes).
@@ -73,7 +73,7 @@ fn test_apply_update_rejects_corrupted_proof_value() {
 #[test]
 fn apply_update_bad_proof_surfaces_invalid_did_update() {
     let (did, vm_id, _initial, document) = source_documents();
-    let patch = benign_patch(&vm_id);
+    let patch = benign_patch();
     let version = NonZeroU64::new(2).expect("2 is non-zero");
 
     // A structurally valid signed update whose signature is then invalidated.
@@ -136,7 +136,7 @@ fn apply_update_rejects_unpinned_context() {
     let (did, vm_id, _initial, document) = source_documents();
     let version = NonZeroU64::new(2).expect("2 is non-zero");
     let update = document
-        .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+        .construct_signed_update(benign_patch(), version, &vm_id, source_secret_key())
         .expect("construction of the signed update must succeed");
 
     let mut reversed: Vec<&str> = UPDATE_CONTEXT.to_vec();
@@ -171,7 +171,7 @@ fn apply_update_rejects_proof_context_mismatch() {
     let (did, vm_id, _initial, document) = source_documents();
     let version = NonZeroU64::new(2).expect("2 is non-zero");
     let update = document
-        .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+        .construct_signed_update(benign_patch(), version, &vm_id, source_secret_key())
         .expect("construction of the signed update must succeed");
 
     let mut json = update.as_ref().clone();
@@ -210,7 +210,7 @@ fn apply_update_rejects_non_capability_invocation_proof_purpose() {
     let (did, vm_id, _initial, document) = source_documents();
     let version = NonZeroU64::new(2).expect("2 is non-zero");
     let update = document
-        .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+        .construct_signed_update(benign_patch(), version, &vm_id, source_secret_key())
         .expect("construction of the signed update must succeed");
 
     let mut json = update.as_ref().clone();
@@ -228,7 +228,7 @@ fn apply_update_rejects_non_write_capability_action() {
     let (did, vm_id, _initial, document) = source_documents();
     let version = NonZeroU64::new(2).expect("2 is non-zero");
     let update = document
-        .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+        .construct_signed_update(benign_patch(), version, &vm_id, source_secret_key())
         .expect("construction of the signed update must succeed");
 
     let mut json = update.as_ref().clone();
@@ -248,7 +248,7 @@ fn apply_update_rejects_foreign_root_capability() {
     let (did, vm_id, _initial, document) = source_documents();
     let version = NonZeroU64::new(2).expect("2 is non-zero");
     let update = document
-        .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+        .construct_signed_update(benign_patch(), version, &vm_id, source_secret_key())
         .expect("construction of the signed update must succeed");
 
     let mut json = update.as_ref().clone();
@@ -370,7 +370,7 @@ fn apply_update_failure_after_patch_leaves_document_unchanged() {
     let version = NonZeroU64::new(2).expect("2 is non-zero");
 
     let unsigned = UnsecuredUpdate::construct(
-        &benign_patch(&vm_id),
+        &benign_patch(),
         document.hash().unwrap(),
         Sha256Hash::from([0xAB; 32]),
         version,
@@ -401,7 +401,7 @@ fn apply_update_failure_after_patch_leaves_document_unchanged() {
     );
 
     let good = document
-        .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+        .construct_signed_update(benign_patch(), version, &vm_id, source_secret_key())
         .expect("construction of the signed update must succeed");
     let mut json = good.as_ref().clone();
     json["proof"]["proofPurpose"] = Value::String("assertionMethod".into());

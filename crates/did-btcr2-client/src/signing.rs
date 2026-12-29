@@ -117,10 +117,10 @@ mod tests {
         (Document::from(initial), did)
     }
 
-    /// A benign update patch (appends the vm id to `assertionMethod`).
-    fn benign_patch(vm_id: &str) -> Patch {
+    /// A benign update patch (removes `capabilityDelegation`).
+    fn benign_patch() -> Patch {
         serde_json::from_value(serde_json::json!([
-            {"op": "add", "path": "/assertionMethod/-", "value": vm_id}
+            {"op": "remove", "path": "/capabilityDelegation"}
         ]))
         .expect("benign patch is valid RFC-6902")
     }
@@ -131,7 +131,7 @@ mod tests {
         let target = std::num::NonZeroU64::new(2).expect("2 is non-zero");
         let update_sk =
             did_btcr2::key::SecretKey::try_from(BEACON_SK_BYTES).expect("valid update secret key");
-        doc.construct_signed_update(benign_patch(&vm_id), target, &vm_id, update_sk)
+        doc.construct_signed_update(benign_patch(), target, &vm_id, update_sk)
             .expect("a signed update constructs against the genesis document")
     }
 

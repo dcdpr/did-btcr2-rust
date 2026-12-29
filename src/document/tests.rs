@@ -357,12 +357,13 @@ fn source_documents() -> (Did, String, InitialDocument, Document) {
 }
 
 /// A benign patch that keeps the document conformant and does not touch
-/// `id`: it appends the existing verification-method id to `assertionMethod`
-/// (a list of verification-method ids). It leaves capabilityInvocation and
-/// service as they are, so the patched document still parses.
-fn benign_patch(vm_id: &str) -> Patch {
+/// `id`: it removes `capabilityDelegation`, which a document may omit. It
+/// leaves capabilityInvocation and service as they are, so the patched
+/// document still parses. The path can be removed once: a second update in a
+/// chain needs another patch.
+fn benign_patch() -> Patch {
     serde_json::from_value(serde_json::json!([
-        {"op": "add", "path": "/assertionMethod/-", "value": vm_id}
+        {"op": "remove", "path": "/capabilityDelegation"}
     ]))
     .expect("benign patch is a valid RFC 6902 op array")
 }
@@ -625,7 +626,7 @@ fn signed_update_with_times(
     expires: Option<DateTime<Utc>>,
 ) -> (Did, Update) {
     let (did, vm_id, _initial, document) = source_documents();
-    let patch = benign_patch(&vm_id);
+    let patch = benign_patch();
     let version = NonZeroU64::new(2).expect("2 is non-zero");
     let (unsigned, _source_hash, _target_hash) = document
         .construct_unsigned_update(&patch, version)

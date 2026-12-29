@@ -596,7 +596,7 @@ fn source_hash_mismatch_raises_invalid_did_update() {
     let (did, initial) = chain_initial_document();
     let document = Document::from(initial.clone());
     let vm_id = format!("{}#initialKey", did.encode());
-    let patch = chain_benign_patch(&vm_id);
+    let patch = chain_benign_patch(2);
     let v2 = NonZeroU64::new(2).expect("2 is non-zero");
 
     // Real targetHash for this patch over the initial document; the
