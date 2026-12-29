@@ -418,6 +418,14 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Changed
 
+- `did-btcr2`: an update whose `targetVersionId` is at least 2^63 and below 2^64
+  is read when a double holds the integer exactly, so a version gap of that size
+  is `LATE_PUBLISHING`; it was `INVALID_DID_UPDATE`. An integer no double holds
+  exactly, 2^64 - 1 among them, is still `INVALID_DID_UPDATE`.
+- `did-btcr2`: where a DID document needs a JSON object (the document itself, a
+  service, a verification method) and has another value, the error's source and
+  the problem details `detail` say that the value is not an object. They said
+  that a key does not exist. The code is unchanged.
 - `did-btcr2-resolver-http`: a log line keeps at most the first 1024 characters
   of the request-target, the method and the `Accept` header, and the error chain
   behind a 500 or a 503 at most its first 4096; a longer text ends in the escaped

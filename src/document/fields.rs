@@ -118,11 +118,9 @@ where
             Btcr2Error::invalid_did("no network derivable from id and none provided")
         })?;
 
-        // TODO: Might want to abstract this null-check for required keys.
-        if value["@context"].is_null() {
-            return Err(JsonError::JsonMissingKey("@context".into()).into());
-        }
-        check_context(&value["@context"])?;
+        let context = member(value, "@context")?
+            .ok_or_else(|| JsonError::JsonMissingKey("@context".into()))?;
+        check_context(context)?;
 
         let controller = controllers_from_object(value)?;
         let verification_method =
@@ -158,15 +156,14 @@ where
         // service, kept like an unknown string type; a set naming one is
         // refused, because a JSON-LD reader would see a beacon this resolver
         // ignores; any other JSON type is refused.
-        let service_array = &value["service"];
         let mut beacons: Vec<Beacon> = Vec::new();
-        if !service_array.is_null() {
+        if let Some(service_array) = member(value, "service")? {
             let services = service_array.as_array().ok_or_else(|| {
                 JsonError::UnexpectedJsonType("service".into(), ExpectedType::Array)
             })?;
             for service in services {
-                let ty = match &service["type"] {
-                    Value::String(name) => match name.parse::<BeaconType>() {
+                let ty = match member(service, "type")? {
+                    Some(Value::String(name)) => match name.parse::<BeaconType>() {
                         Ok(ty) => ty,
                         // Non-beacon service: retained in json_data, skipped here.
                         Err(crate::beacon::Error::InvalidBeaconType) => continue,
@@ -174,7 +171,7 @@ where
                         // any other beacon error is a real parse fault — propagate.
                         Err(e) => return Err(JsonError::from(e).into()),
                     },
-                    Value::Array(names) => {
+                    Some(Value::Array(names)) => {
                         let names = names
                             .iter()
                             .map(|name| {
@@ -195,8 +192,8 @@ where
                         continue;
                     }
                     // Absent (or null): the missing-key error.
-                    Value::Null => return Err(JsonError::JsonMissingKey("type".into()).into()),
-                    _ => {
+                    None => return Err(JsonError::JsonMissingKey("type".into()).into()),
+                    Some(_) => {
                         return Err(JsonError::UnexpectedJsonType(
                             "type".into(),
                             ExpectedType::StringOrArray,

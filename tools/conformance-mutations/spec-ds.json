@@ -197,8 +197,8 @@
   "edits": [
    {
     "file": "src/document/fields.rs",
-    "old": "if value[\"@context\"].is_null() {",
-    "new": "if false && value[\"@context\"].is_null() {"
+    "old": ".ok_or_else(|| JsonError::JsonMissingKey(\"@context\".into()))?;",
+    "new": ".unwrap_or(&Value::Null);"
    }
   ],
   "tests": [

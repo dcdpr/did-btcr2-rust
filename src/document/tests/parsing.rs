@@ -62,6 +62,38 @@ fn service_missing_type_still_errors() {
     assert!(Document::from_json_value(did_document).is_err());
 }
 
+/// A service, a verification method or a whole document that is not a JSON
+/// object is INVALID_DID_DOCUMENT, and the reason says so: a number has no key
+/// that could be missing.
+#[test]
+fn a_member_of_a_value_that_is_not_an_object_is_refused_as_such() {
+    let (_did, _vm_id, _initial, document) = source_documents();
+    let with = |member: &str, value: Value| {
+        let mut json = document.as_ref().clone();
+        json[member] = value;
+        json
+    };
+    for (json, key) in [
+        (with("service", json!([1])), "type"),
+        (with("service", json!([null])), "type"),
+        (with("verificationMethod", json!(["x"])), "id"),
+        (json!([]), "id"),
+    ] {
+        let err = Document::from_json_value(json).expect_err(key);
+        assert!(
+            matches!(document_cause(&err), json_tools::JsonError::NotAnObject(k) if k == key),
+            "{key}: {err:?}"
+        );
+        assert_eq!(
+            err.rendered_detail(),
+            format!(
+                "a member of the DID document is missing or malformed: \
+                 the value that should hold `{key}` is not a JSON object"
+            )
+        );
+    }
+}
+
 /// The regtest k1 qgpakaw4 resolved document (three SingletonBeacon
 /// services) with one more service whose `type` is `ty`.
 fn document_with_service_type(ty: Value) -> Value {

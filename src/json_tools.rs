@@ -14,6 +14,11 @@ pub(crate) enum JsonError {
     #[error("object key `{0}` was expected to be type `{1}`")]
     UnexpectedJsonType(String, ExpectedType),
 
+    /// The value a member is read from is not a JSON object. Holds the member's
+    /// name.
+    #[error("the value that should hold `{0}` is not a JSON object")]
+    NotAnObject(String),
+
     /// A required member is absent.
     #[error("object key `{0}` does not exist")]
     JsonMissingKey(String),
@@ -92,7 +97,7 @@ impl From<std::convert::Infallible> for JsonError {
 /// The JSON type a member was expected to have.
 #[derive(Debug)]
 pub(crate) enum ExpectedType {
-    Number,
+    UnsignedInteger,
     String,
     Array,
     /// Either a JSON string or a JSON object — the two shapes a
@@ -106,7 +111,7 @@ pub(crate) enum ExpectedType {
 impl Display for ExpectedType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ExpectedType::Number => write!(f, "Number"),
+            ExpectedType::UnsignedInteger => write!(f, "unsigned integer"),
             ExpectedType::String => write!(f, "String"),
             ExpectedType::Array => write!(f, "Array"),
             ExpectedType::StringOrObject => write!(f, "string or object"),
@@ -115,7 +120,7 @@ impl Display for ExpectedType {
     }
 }
 
-/// The hash `value[key]` holds as base64url text, decoded by
+/// The hash the member `key` of `value` holds as base64url text, decoded by
 /// [`decode_hash_text`], the decoder every reader of hash text shares.
 pub(crate) fn hash_from_object(value: &Value, key: &str) -> Result<Sha256Hash, JsonError> {
     let s = string_from_object(value, key)?;
@@ -131,51 +136,52 @@ pub(crate) fn hash_from_object(value: &Value, key: &str) -> Result<Sha256Hash, J
     })
 }
 
-/// Returns value[key] as a str if it is a JSON string.
+/// The member `key` of the JSON object `value`; `None` when it is absent or
+/// null. A `value` that is not an object is refused as such: indexing it would
+/// give null, and the reader would report a missing key. Every reader in this
+/// module goes through here.
+pub(crate) fn member<'v>(value: &'v Value, key: &str) -> Result<Option<&'v Value>, JsonError> {
+    let members = value
+        .as_object()
+        .ok_or_else(|| JsonError::NotAnObject(key.into()))?;
+    Ok(members.get(key).filter(|member| !member.is_null()))
+}
+
+/// The member `key` of `value` as a string. An absent or null member is
+/// [`JsonError::JsonMissingKey`].
 pub(crate) fn string_from_object<'value>(
     value: &'value Value,
     key: &str,
 ) -> Result<&'value str, JsonError> {
-    optional_string_from_object(value, key)
-        .map(|maybe_int| maybe_int.ok_or_else(|| JsonError::JsonMissingKey(key.into())))?
+    optional_string_from_object(value, key)?.ok_or_else(|| JsonError::JsonMissingKey(key.into()))
 }
 
-/// Returns value[key] as a str if it is a JSON string, or `None` if the key is missing.
+/// The member `key` of `value` as a string, or `None` when it is absent or
+/// null.
 pub(crate) fn optional_string_from_object<'value>(
     value: &'value Value,
     key: &str,
 ) -> Result<Option<&'value str>, JsonError> {
-    let obj = &value[key];
-
-    if obj.is_null() {
-        Ok(None)
-    } else {
-        obj.as_str()
-            .map(Option::Some)
-            .ok_or_else(|| JsonError::UnexpectedJsonType(key.into(), ExpectedType::String))
-    }
+    member(value, key)?
+        .map(|member| {
+            member
+                .as_str()
+                .ok_or_else(|| JsonError::UnexpectedJsonType(key.into(), ExpectedType::String))
+        })
+        .transpose()
 }
 
-/// Returns value[key] as an int if it is a JSON number.
-pub(crate) fn int_from_object(value: &Value, key: &str) -> Result<i64, JsonError> {
-    optional_int_from_object(value, key)
-        .map(|maybe_int| maybe_int.ok_or_else(|| JsonError::JsonMissingKey(key.into())))?
+/// The member `key` of `value` as an unsigned integer, over the whole range of
+/// `u64`. An absent or null member is [`JsonError::JsonMissingKey`].
+pub(crate) fn uint_from_object(value: &Value, key: &str) -> Result<u64, JsonError> {
+    member(value, key)?
+        .ok_or_else(|| JsonError::JsonMissingKey(key.into()))?
+        .as_u64()
+        .ok_or_else(|| JsonError::UnexpectedJsonType(key.into(), ExpectedType::UnsignedInteger))
 }
 
-/// Returns value[key] as an int if it is a JSON number, or `None` if the key is missing.
-pub(crate) fn optional_int_from_object(value: &Value, key: &str) -> Result<Option<i64>, JsonError> {
-    let obj = &value[key];
-
-    if obj.is_null() {
-        Ok(None)
-    } else {
-        obj.as_i64()
-            .map(Option::Some)
-            .ok_or_else(|| JsonError::UnexpectedJsonType(key.into(), ExpectedType::Number))
-    }
-}
-
-/// Create a vector of any type from `value[key]` using a map function.
+/// The entries of the array member `key` of `value`, each read by `map_fn`;
+/// empty when the member is absent or null.
 pub(crate) fn vec_from_object<T, F>(
     value: &Value,
     key: &str,
@@ -184,23 +190,21 @@ pub(crate) fn vec_from_object<T, F>(
 where
     F: Fn(&Value) -> Result<T, JsonError>,
 {
-    let obj = &value[key];
-
-    if obj.is_null() {
-        Ok(Vec::new())
-    } else {
-        obj.as_array()
+    match member(value, key)? {
+        None => Ok(Vec::new()),
+        Some(member) => member
+            .as_array()
             .ok_or_else(|| JsonError::UnexpectedJsonType(key.into(), ExpectedType::Array))?
             .iter()
             .map(map_fn)
-            .collect::<Result<Vec<_>, JsonError>>()
+            .collect(),
     }
 }
 
-/// `value["controller"]` per DID Core 1.1 §5.1.2: absent, a string, or a set
-/// of strings, each of which conforms to DID syntax (§3.1) — any DID method,
-/// not only `did:btcr2`. A `did:btcr2:_` placeholder passes (`_` is an
-/// `idchar`), so intermediate documents parse with the same rule.
+/// The `controller` member of `value` per DID Core 1.1 §5.1.2: absent, a
+/// string, or a set of strings, each of which conforms to DID syntax (§3.1) —
+/// any DID method, not only `did:btcr2`. A `did:btcr2:_` placeholder passes
+/// (`_` is an `idchar`), so intermediate documents parse with the same rule.
 pub(crate) fn controllers_from_object(value: &Value) -> Result<Vec<String>, JsonError> {
     let entry = |item: &Value| -> Result<String, JsonError> {
         let s = item.as_str().ok_or_else(|| {
@@ -215,8 +219,8 @@ pub(crate) fn controllers_from_object(value: &Value) -> Result<Vec<String>, Json
             )))
         }
     };
-    match value.get("controller") {
-        None | Some(Value::Null) => Ok(Vec::new()),
+    match member(value, "controller")? {
+        None => Ok(Vec::new()),
         Some(item @ Value::String(_)) => Ok(vec![entry(item)?]),
         Some(Value::Array(items)) => items.iter().map(entry).collect(),
         Some(_) => Err(JsonError::UnexpectedJsonType(
@@ -337,10 +341,23 @@ mod tests {
             .parse::<crate::beacon::BeaconType>()
             .expect_err("not a beacon type");
         let decode = URL_SAFE_NO_PAD.decode("!").expect_err("not base64url");
-        let rows: [(JsonError, &str, bool); 12] = [
+        let rows: [(JsonError, &str, bool); 14] = [
             (
                 JsonError::UnexpectedJsonType("service".into(), ExpectedType::Array),
                 "object key `service` was expected to be type `Array`",
+                false,
+            ),
+            (
+                JsonError::UnexpectedJsonType(
+                    "targetVersionId".into(),
+                    ExpectedType::UnsignedInteger,
+                ),
+                "object key `targetVersionId` was expected to be type `unsigned integer`",
+                false,
+            ),
+            (
+                JsonError::NotAnObject("id".into()),
+                "the value that should hold `id` is not a JSON object",
                 false,
             ),
             (
@@ -408,6 +425,104 @@ mod tests {
         for (err, message, has_source) in rows {
             assert_eq!(err.to_string(), message);
             assert_eq!(err.source().is_some(), has_source, "{message}");
+        }
+    }
+
+    /// A member read of a value that is not an object is refused as such by
+    /// every reader, naming the member: no key of a number is missing.
+    #[test]
+    fn every_reader_refuses_a_value_that_is_not_an_object() {
+        type Reader = fn(&Value) -> Result<(), JsonError>;
+        let readers: [(&str, &str, Reader); 7] = [
+            ("member", "id", |v| member(v, "id").map(drop)),
+            ("hash", "sourceHash", |v| {
+                hash_from_object(v, "sourceHash").map(drop)
+            }),
+            ("string", "id", |v| string_from_object(v, "id").map(drop)),
+            ("optional string", "id", |v| {
+                optional_string_from_object(v, "id").map(drop)
+            }),
+            ("unsigned integer", "targetVersionId", |v| {
+                uint_from_object(v, "targetVersionId").map(drop)
+            }),
+            ("array", "service", |v| {
+                vec_from_object(v, "service", |_| Ok(())).map(drop)
+            }),
+            ("controller", "controller", |v| {
+                controllers_from_object(v).map(drop)
+            }),
+        ];
+        for value in [
+            json!(1),
+            json!([]),
+            json!([{ "id": "x" }]),
+            json!("id"),
+            json!(true),
+            Value::Null,
+        ] {
+            for (reader, key, read) in readers {
+                let result = read(&value);
+                assert!(
+                    matches!(&result, Err(JsonError::NotAnObject(k)) if k == key),
+                    "{reader} of {value}: {result:?}"
+                );
+            }
+        }
+    }
+
+    /// In an object, an absent member and a null one are alike: missing to a
+    /// reader that requires it, `None` or empty to one that does not.
+    #[test]
+    fn an_absent_or_null_member_of_an_object_is_missing() {
+        for object in [json!({}), json!({ "id": null })] {
+            assert!(
+                matches!(member(&object, "id"), Ok(None)),
+                "member of {object}"
+            );
+            assert!(
+                matches!(optional_string_from_object(&object, "id"), Ok(None)),
+                "optional string of {object}"
+            );
+            assert!(
+                matches!(vec_from_object(&object, "id", |_| Ok(())), Ok(entries) if entries.is_empty()),
+                "array of {object}"
+            );
+            for (reader, result) in [
+                ("string", string_from_object(&object, "id").map(drop)),
+                ("hash", hash_from_object(&object, "id").map(drop)),
+                (
+                    "unsigned integer",
+                    uint_from_object(&object, "id").map(drop),
+                ),
+            ] {
+                assert!(
+                    matches!(&result, Err(JsonError::JsonMissingKey(k)) if k == "id"),
+                    "{reader} of {object}: {result:?}"
+                );
+            }
+        }
+    }
+
+    /// An unsigned member reads over the whole range of `u64`. A negative
+    /// number, a fraction, a string and 2^64 are of another type.
+    #[test]
+    fn uint_from_object_reads_the_whole_unsigned_range() {
+        let object = |number: &str| -> Value {
+            serde_json::from_str(&format!(r#"{{"n":{number}}}"#)).expect("JSON")
+        };
+        for (text, expected) in [("0", 0), ("1", 1), ("18446744073709551615", u64::MAX)] {
+            let read = uint_from_object(&object(text), "n");
+            assert!(matches!(read, Ok(n) if n == expected), "{text}: {read:?}");
+        }
+        for text in ["-1", "1.5", r#""2""#, "18446744073709551616"] {
+            let read = uint_from_object(&object(text), "n");
+            assert!(
+                matches!(
+                    &read,
+                    Err(JsonError::UnexpectedJsonType(k, ExpectedType::UnsignedInteger)) if k == "n"
+                ),
+                "{text}: {read:?}"
+            );
         }
     }
 

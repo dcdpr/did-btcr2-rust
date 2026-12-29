@@ -360,6 +360,64 @@ fn version_time_after_a_skipped_version_is_late_publishing() {
     );
 }
 
+/// A `targetVersionId` of 10^19 is a JSON integer above 2^63 - 1 that a double
+/// holds exactly, so the update reads and its version is a gap like any other:
+/// LATE_PUBLISHING. 2^64 is no version this crate can hold, so an update
+/// announced with it is still INVALID_DID_UPDATE.
+///
+/// Spec: did-btcr2/src/operations/resolve.md "Check update.targetVersionId".
+#[test]
+fn a_target_version_id_above_the_signed_range_is_a_version_gap() {
+    let resolve_announcing = |target_version_id: &str| {
+        let (initial, update1, _update2) = chained_two_updates();
+        let mut json = update1.as_ref().clone();
+        json["targetVersionId"] = serde_json::from_str(target_version_id).expect("a JSON number");
+        let tx = confirmed_signal_tx_in_block(
+            crate::jcs::hash(&json).expect("the update hashes"),
+            300,
+            1_700_000_050,
+            &"cc".repeat(32),
+            0xc3,
+            &chain_first_beacon(&initial),
+        );
+        let mediantimes = HashMap::from([(block_hash_of(0xcc), ts(1_700_000_100))]);
+        let sidecar = SidecarData::from_json_value(serde_json::json!({ "updates": [json] }))
+            .expect("an entry does not refuse the sidecar");
+        let options = ResolutionOptions {
+            sidecar_data: Some(sidecar),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+        let (result, _) = try_drive_serving_blocks(resolver, vec![tx], &mediantimes);
+        result.expect_err(target_version_id)
+    };
+
+    let gap = resolve_announcing("10000000000000000000");
+    assert_eq!(gap.code(), ErrorCode::LatePublishing, "{gap:?}");
+    assert_eq!(
+        gap.detail(),
+        "found targetVersionId 10000000000000000000 while the current versionId is 1"
+    );
+    assert_eq!(
+        gap.problem_details()["type"],
+        "https://btcr2.dev/ns#LATE_PUBLISHING"
+    );
+
+    let unreadable = resolve_announcing("18446744073709551616");
+    assert_eq!(
+        unreadable.code(),
+        ErrorCode::InvalidDidUpdate,
+        "{unreadable:?}"
+    );
+    assert!(
+        unreadable
+            .rendered_detail()
+            .ends_with("object key `targetVersionId` was expected to be type `unsigned integer`"),
+        "{}",
+        unreadable.rendered_detail()
+    );
+}
+
 /// A skipped version and a conflicting duplicate are the same spec
 /// failure: both arms report `LATE_PUBLISHING`, so a caller matching the
 /// code cannot miss either. The skipped-version detail names the

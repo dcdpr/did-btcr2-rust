@@ -1494,7 +1494,7 @@ fn the_highest_announced_update_counts_malformed_entries() {
         let err = data.updates[1].announced(hash).expect_err(number);
         assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{number}: {err:?}");
     }
-    // An integer past the range of the strict read counts too.
+    // The strict read takes every `u64`, so 2^63, past `i64::MAX`, counts by it.
     let past_i64 = spelled("9223372036854775808");
     assert_eq!(
         past_i64

@@ -31,9 +31,10 @@ pub(crate) enum Error {
     #[error("a member of the update is missing or malformed")]
     JsonValue(#[from] json_tools::JsonError),
 
-    /// `targetVersionId` is not a positive integer: negative, or zero. The
-    /// integer conversion's refusal is the source.
-    #[error("the update's targetVersionId is not a positive integer")]
+    /// `targetVersionId` is zero; versions count from 1. A value that is not
+    /// an unsigned integer is a [`Self::JsonValue`]. The integer conversion's
+    /// refusal is the source.
+    #[error("the update's targetVersionId is zero")]
     InvalidTargetVersionId(#[source] std::num::TryFromIntError),
 
     /// The update's JSON Patch has more operations than the limit.
@@ -519,9 +520,7 @@ fn read_target_version_id(json: &Value) -> Result<NonZeroU64, Error> {
     // (did-btcr2/src/operations/resolve.md:209-227: `targetVersionId - 2`,
     // `== current_version_id + 1`). Do NOT "fix" this asymmetry by accepting a
     // string here — a string-form value must be rejected as UnexpectedJsonType.
-    u64::try_from(json_tools::int_from_object(json, "targetVersionId")?)
-        .map_err(Error::InvalidTargetVersionId)?
-        .try_into()
+    NonZeroU64::try_from(json_tools::uint_from_object(json, "targetVersionId")?)
         .map_err(Error::InvalidTargetVersionId)
 }
 
@@ -977,7 +976,7 @@ impl CanonicalHash for UnsecuredUpdate {}
 mod tests {
     use super::*;
     use crate::error::ErrorCode;
-    use crate::json_tools::JsonError;
+    use crate::json_tools::{ExpectedType, JsonError};
 
     /// `confirm_duplicate` must NOT panic when the
     /// caller-supplied sidecar drives the Confirm Duplicate Update index
@@ -1299,13 +1298,12 @@ mod tests {
 
     // ---- from_json_value rejection-class tests -----------------
     //
-    // `Update::from_json_value` (update.rs:54) consumes the signed-update JSON
-    // pulled from an OP_RETURN / sidecar, which is attacker-controllable. Each
-    // test below starts from the golden signed update (a real, valid update),
-    // mutates ONE field into a malformed value, and asserts the INVALID_DID_UPDATE
-    // code and the CONCRETE parser refusal behind it — proving every malformed field class is
-    // rejected, never partially applied. Variants were confirmed by reading the
-    // control flow (update.rs:54-86, json_tools.rs hash_from_object/int_from_object).
+    // `Update::from_json_value` consumes the signed-update JSON pulled from an
+    // OP_RETURN / sidecar, which is attacker-controllable. Each test below
+    // starts from the golden signed update (a real, valid update), mutates ONE
+    // field into a malformed value, and asserts the INVALID_DID_UPDATE code and
+    // the CONCRETE parser refusal behind it — proving every malformed field
+    // class is rejected, never partially applied.
 
     /// The golden signed update as a mutable JSON [`Value`] — a valid base to
     /// corrupt one field at a time.
@@ -1314,19 +1312,15 @@ mod tests {
         serde_json::from_str(raw).expect("golden signed update is valid JSON")
     }
 
-    /// The refusal of a `targetVersionId` that is not a positive integer:
-    /// the update error names the member, and its source is the integer
-    /// conversion's refusal.
+    /// The refusal of a `targetVersionId` of zero: the update error names the
+    /// member, and its source is the integer conversion's refusal.
     fn assert_target_version_id_keeps_its_conversion_failure(err: &Btcr2Error) {
         let cause = update_cause(err);
         assert!(
             matches!(cause, Error::InvalidTargetVersionId(_)),
             "expected InvalidTargetVersionId, got {cause:?}"
         );
-        assert_eq!(
-            cause.to_string(),
-            "the update's targetVersionId is not a positive integer"
-        );
+        assert_eq!(cause.to_string(), "the update's targetVersionId is zero");
         assert!(
             std::error::Error::source(cause)
                 .is_some_and(|source| source.is::<std::num::TryFromIntError>()),
@@ -1334,8 +1328,8 @@ mod tests {
         );
     }
 
-    /// `targetVersionId: 0` — the field deserializes to `NonZeroU64`, so 0 is
-    /// rejected at the `.try_into()` step (update.rs:71) as `InvalidTargetVersionId`.
+    /// `targetVersionId: 0` reads as an unsigned integer and is no version, so
+    /// it is `InvalidTargetVersionId`.
     #[test]
     fn test_from_json_value_rejects_target_version_id_zero() {
         let mut bad = valid_update_value();
@@ -1345,22 +1339,40 @@ mod tests {
         assert_target_version_id_keeps_its_conversion_failure(&err);
     }
 
-    /// `targetVersionId: -1` — a negative IS a valid JSON number, so `as_i64`
-    /// succeeds and the value reaches `u64::try_from(-1)` (update.rs:69), which
-    /// fails -> `InvalidTargetVersionId`. Confirmed against source: the u64
-    /// conversion, NOT `UnexpectedJsonType`, is the rejection path (matches
-    /// the must_haves note).
-    #[test]
-    fn test_from_json_value_rejects_target_version_id_negative() {
+    /// The update's `targetVersionId` set to `value` is refused as a member
+    /// that is not an unsigned integer.
+    fn assert_target_version_id_is_no_unsigned_integer(value: Value) {
         let mut bad = valid_update_value();
-        bad["targetVersionId"] = serde_json::json!(-1);
-        let err =
-            Update::from_json_value(bad).expect_err("negative targetVersionId must be rejected");
-        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
-        assert_target_version_id_keeps_its_conversion_failure(&err);
+        bad["targetVersionId"] = value.clone();
+        let err = Update::from_json_value(bad).expect_err("the targetVersionId is refused");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{value}: {err:?}");
+        let cause = update_cause(&err);
+        assert!(
+            matches!(
+                cause,
+                Error::JsonValue(JsonError::UnexpectedJsonType(key, ExpectedType::UnsignedInteger))
+                    if key == "targetVersionId"
+            ),
+            "{value}: {cause:?}"
+        );
     }
 
-    /// `targetVersionId` absent — `int_from_object` returns `JsonMissingKey`,
+    /// `targetVersionId: -1` is a JSON number but not an unsigned integer.
+    #[test]
+    fn test_from_json_value_rejects_target_version_id_negative() {
+        assert_target_version_id_is_no_unsigned_integer(serde_json::json!(-1));
+    }
+
+    /// A string is refused, whatever it holds (the member is a JSON number), and
+    /// so is a fraction.
+    #[test]
+    fn test_from_json_value_rejects_target_version_id_string_or_fraction() {
+        for value in [serde_json::json!("2"), serde_json::json!(1.5)] {
+            assert_target_version_id_is_no_unsigned_integer(value);
+        }
+    }
+
+    /// `targetVersionId` absent — `uint_from_object` returns `JsonMissingKey`,
     /// surfaced through the `JsonValue` variant.
     #[test]
     fn test_from_json_value_rejects_target_version_id_missing() {

@@ -1797,7 +1797,8 @@ mod tests {
         ];
         let json = || {
             [
-                JsonError::UnexpectedJsonType("id".into(), ExpectedType::Number),
+                JsonError::UnexpectedJsonType("id".into(), ExpectedType::UnsignedInteger),
+                JsonError::NotAnObject("id".into()),
                 JsonError::JsonMissingKey("id".into()),
                 JsonError::HashLength {
                     key: "sourceHash".into(),
@@ -1875,7 +1876,7 @@ mod tests {
             crate::update::Error::Json(json_error()),
             crate::update::Error::JsonValue(JsonError::JsonMissingKey("patch".into())),
             crate::update::Error::InvalidTargetVersionId(
-                u64::try_from(-1i64).expect_err("negative"),
+                std::num::NonZeroU64::try_from(0u64).expect_err("zero"),
             ),
             crate::update::Error::TooManyPatchOperations {
                 count: 1001,
