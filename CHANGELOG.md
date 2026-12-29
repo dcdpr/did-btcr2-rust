@@ -418,6 +418,16 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Changed
 
+- **Breaking:** `did-btcr2`: a DID document that repeats an entry of
+  `verificationMethod` or of a verification relationship (`keyAgreement`
+  included), or a service `id`, does not parse. DID Core defines these
+  properties as sets, and Controlled Identifiers 1.0 section 2.1.4 forbids two
+  services with one `id`. References and service ids are compared after they are
+  resolved against the document's `id`, so `#key` beside `<did>#key` is a
+  repeat; embedded methods are compared as JSON. In a genesis document this is
+  `INVALID_DID_DOCUMENT`; in the result of an update, applied or constructed, it
+  is `INVALID_DID_UPDATE`. Two different methods with one `id`, and an embedded
+  method beside a reference to its `id`, still parse.
 - `did-btcr2`: an update whose `targetVersionId` is at least 2^63 and below 2^64
   is read when a double holds the integer exactly, so a version gap of that size
   is `LATE_PUBLISHING`; it was `INVALID_DID_UPDATE`. An integer no double holds
@@ -1248,6 +1258,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Removed
 
+- `did-btcr2-client`: `Error::DuplicateBeacon`. It refused a service id the
+  document declares twice, and such a document no longer parses.
 - `did-btcr2-resolver-http`: `OptionsError::InvalidUpdate`: its one use, a
   sidecar update nested past the document depth bound, is
   `OptionsError::Invalid`.

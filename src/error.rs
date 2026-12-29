@@ -1821,6 +1821,11 @@ mod tests {
                 JsonError::ContextFirstEntry,
                 JsonError::ContextMissingBtcr2,
                 JsonError::ContextEntryType(2),
+                JsonError::RepeatedItem {
+                    property: "authentication",
+                    item: "#key-0".into(),
+                },
+                JsonError::RepeatedServiceId { id: "#s".into() },
             ]
         };
         let document = [

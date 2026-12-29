@@ -5,11 +5,13 @@ use crate::beacon::{AddressExt as _, Beacon, BeaconType};
 use crate::error::Btcr2Error;
 use crate::identifier::{Did, Network, TryNetworkExt};
 use crate::json_tools;
+use crate::limits;
 use crate::verification::{
     EmbeddedVerificationMethod, VerificationMethod, VerificationMethodId, VerificationRelationship,
 };
 use esploda::bitcoin::Address;
 use serde_json::Value;
+use std::collections::HashSet;
 use std::str::FromStr;
 
 /// Sealed marker for the two modes a DID document is parsed in: resolved
@@ -21,16 +23,24 @@ mod document_mode {
 }
 
 /// Selects how a document's `id` is read (a [`Did`], or the placeholder text
-/// of an intermediate document) and how a service `id` is resolved against it.
+/// of an intermediate document) and how a DID URL reference in the document is
+/// resolved against it.
 pub(crate) trait DocumentMode: document_mode::Sealed + Sized {
     /// Read the document's `id` member. A resolved document's `id` must
     /// parse as a did:btcr2 DID; a failure is a member error of the document
     /// (`JsonError::DidMember`), never the `INVALID_DID` of the DID itself.
     fn parse_id(s: &str) -> Result<Self, json_tools::JsonError>;
 
+    /// The form in which a service `id` or a verification method reference of
+    /// the document is compared.
+    fn resolve_reference(&self, reference: &str) -> String;
+
     /// A service `id` as the document declares it, with the form it is
     /// compared in.
-    fn service_id(&self, declared: String) -> crate::beacon::ServiceId;
+    fn service_id(&self, declared: String) -> crate::beacon::ServiceId {
+        let resolved = self.resolve_reference(&declared);
+        crate::beacon::ServiceId::new(declared, resolved)
+    }
 }
 
 impl DocumentMode for crate::identifier::Did {
@@ -39,10 +49,9 @@ impl DocumentMode for crate::identifier::Did {
     }
 
     /// did:btcr2 resolves a relative DID URL against the document's `id`
-    /// before comparing it, so the compared form is resolved here, once.
-    fn service_id(&self, declared: String) -> crate::beacon::ServiceId {
-        let resolved = absolutize_did_url(&declared, self);
-        crate::beacon::ServiceId::new(declared, resolved)
+    /// before comparing it.
+    fn resolve_reference(&self, reference: &str) -> String {
+        absolutize_did_url(reference, self)
     }
 }
 
@@ -53,11 +62,12 @@ impl DocumentMode for String {
     }
 
     /// An intermediate document's `id` is a placeholder, not a DID, so there
-    /// is nothing to resolve against. Its beacons are never handed out: the
-    /// initial document is parsed again after the placeholder is replaced,
-    /// and its ids are resolved then.
-    fn service_id(&self, declared: String) -> crate::beacon::ServiceId {
-        crate::beacon::ServiceId::new(declared.clone(), declared)
+    /// is nothing to resolve against: a reference is compared as written. Its
+    /// beacons are never handed out: the initial document is parsed again
+    /// after the placeholder is replaced, and its references are resolved
+    /// then.
+    fn resolve_reference(&self, reference: &str) -> String {
+        reference.to_owned()
     }
 }
 
@@ -88,6 +98,99 @@ fn check_context(context: &Value) -> Result<(), json_tools::JsonError> {
     let names_btcr2 = |entry: &Value| entry.as_str() == Some(BTCR2_V1_CONTEXT);
     if !entries.iter().skip(1).any(names_btcr2) {
         return Err(JsonError::ContextMissingBtcr2);
+    }
+    Ok(())
+}
+
+/// The members of a DID document that DID Core 1.1 defines as sets of
+/// verification methods, or of verification methods and references to them.
+const METHOD_SETS: [&str; 6] = [
+    "verificationMethod",
+    "authentication",
+    "assertionMethod",
+    "keyAgreement",
+    "capabilityInvocation",
+    "capabilityDelegation",
+];
+
+/// An entry of one of [`METHOD_SETS`] in the form it is compared in. Two
+/// variants, so that a reference never equals an embedded object.
+#[derive(PartialEq, Eq, Hash)]
+enum SetItem {
+    /// A reference, resolved against the document's `id`.
+    Reference(String),
+    /// The RFC 8785 text of an embedded object.
+    Object(String),
+}
+
+/// Refuses a document that repeats an entry of `verificationMethod` or of a
+/// verification relationship, or a service `id`.
+///
+/// DID Core 1.1 defines the first six as sets, and a set does not contain the
+/// same item twice. CID 1.0 §2.1.4: a conforming document does not include
+/// multiple service entries with the same `id`. Relative DID URLs are resolved
+/// before they are compared (did-btcr2/src/data-structures.md:75).
+///
+/// Two embedded objects are the same item when they are equal as JSON, which
+/// is when their RFC 8785 texts are equal. That text is what the document hash
+/// covers, and a hash set of it keeps the check linear in an array whose
+/// length the document's author chooses. Nothing else is a repeat: an embedded
+/// method beside a reference to its id parses, and so do two different methods
+/// with one id.
+///
+/// `value` is read raw, because the typed fields hold neither the non-beacon
+/// services nor `keyAgreement`. A value of another type is skipped: the typed
+/// readers have already judged the members they read, and this check makes
+/// nothing else about `keyAgreement` stricter. A service without a string `id`
+/// is skipped: DID Core does not require one, and a beacon service without one
+/// was refused before.
+fn check_repeated_items<T: DocumentMode>(value: &Value, id: &T) -> Result<(), Error> {
+    use json_tools::JsonError;
+
+    let entries = |member: &str| {
+        value
+            .get(member)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+    };
+    let shown = |text: &str| limits::shown(text, limits::SHOWN_TEXT_CHARS);
+
+    for property in METHOD_SETS {
+        let mut seen = HashSet::new();
+        for entry in entries(property) {
+            let item = match entry {
+                Value::String(reference) => SetItem::Reference(id.resolve_reference(reference)),
+                // Every number in the document has a double value (checked
+                // first of all), so this serialization does not fail.
+                Value::Object(_) => {
+                    SetItem::Object(crate::jcs::canonicalize(entry).map_err(|e| {
+                        Btcr2Error::invalid_did_document("the DID document is not I-JSON")
+                            .with_source(e)
+                    })?)
+                }
+                _ => continue,
+            };
+            if let Some(repeated) = seen.replace(item) {
+                let (SetItem::Reference(text) | SetItem::Object(text)) = &repeated;
+                let written = entry.as_str().or_else(|| entry.get("id")?.as_str());
+                let item = shown(written.unwrap_or(text));
+                return Err(JsonError::RepeatedItem { property, item }.into());
+            }
+        }
+    }
+
+    let mut seen = HashSet::new();
+    for service in entries("service") {
+        let Some(declared) = service.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if !seen.insert(id.resolve_reference(declared)) {
+            return Err(JsonError::RepeatedServiceId {
+                id: shown(declared),
+            }
+            .into());
+        }
     }
     Ok(())
 }
@@ -209,6 +312,8 @@ where
                 beacons.push(Beacon::new(id.service_id(declared), ty, descriptor));
             }
         }
+
+        check_repeated_items(value, &id)?;
 
         // an absent field defaults to false for initial documents (which
         // never carry it); the deactivate JSON Patch flips it to true via the

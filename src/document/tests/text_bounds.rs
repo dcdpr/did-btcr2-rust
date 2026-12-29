@@ -84,6 +84,24 @@ fn echoed_document_and_update_text_is_bounded() {
             "does not conform to DID syntax",
         ),
         (
+            "a repeated entry of a document",
+            document_with("authentication", json!([long, long])),
+            ErrorCode::InvalidDidDocument,
+            "` more than once",
+        ),
+        (
+            "a repeated service id of a document",
+            document_with(
+                "service",
+                json!([
+                    { "id": long, "type": "LinkedDomains" },
+                    { "id": long, "type": "LinkedDomains" },
+                ]),
+            ),
+            ErrorCode::InvalidDidDocument,
+            "more than one service has the id",
+        ),
+        (
             "the method name of a document's id",
             document_with("id", json!(format!("did:{long}:x"))),
             ErrorCode::InvalidDidDocument,

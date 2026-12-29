@@ -84,6 +84,25 @@ pub(crate) enum JsonError {
     /// index, is neither a string nor an object (DID Core 1.1 §JSON-LD).
     #[error("`@context` entry {0} is neither a string nor an object")]
     ContextEntryType(usize),
+
+    /// `verificationMethod` or a verification relationship holds one entry
+    /// twice. DID Core 1.1 defines these properties as sets.
+    #[error("`{property}` holds `{item}` more than once")]
+    RepeatedItem {
+        /// The property's name.
+        property: &'static str,
+        /// The entry as the message shows it, cut when it is long: a reference
+        /// as written, or an embedded object's `id` (its canonical text when it
+        /// has none).
+        item: String,
+    },
+
+    /// Two services have one `id` (CID 1.0 §2.1.4).
+    #[error("more than one service has the id `{id}`")]
+    RepeatedServiceId {
+        /// The `id` as the later service declares it, cut when it is long.
+        id: String,
+    },
 }
 
 /// Lets the document parser convert the parse error of a member type whose
@@ -341,7 +360,7 @@ mod tests {
             .parse::<crate::beacon::BeaconType>()
             .expect_err("not a beacon type");
         let decode = URL_SAFE_NO_PAD.decode("!").expect_err("not base64url");
-        let rows: [(JsonError, &str, bool); 14] = [
+        let rows: [(JsonError, &str, bool); 16] = [
             (
                 JsonError::UnexpectedJsonType("service".into(), ExpectedType::Array),
                 "object key `service` was expected to be type `Array`",
@@ -419,6 +438,21 @@ mod tests {
             (
                 JsonError::ContextEntryType(2),
                 "`@context` entry 2 is neither a string nor an object",
+                false,
+            ),
+            (
+                JsonError::RepeatedItem {
+                    property: "authentication",
+                    item: "#key-0".into(),
+                },
+                "`authentication` holds `#key-0` more than once",
+                false,
+            ),
+            (
+                JsonError::RepeatedServiceId {
+                    id: "#beacon".into(),
+                },
+                "more than one service has the id `#beacon`",
                 false,
             ),
         ];

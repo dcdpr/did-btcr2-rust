@@ -475,15 +475,6 @@ pub enum Error {
         id: String,
     },
 
-    /// The document declares the requested service id more than once, so the
-    /// client does not choose which of them announces. Refused before any
-    /// request.
-    #[error("the document declares more than one beacon service `{id}`")]
-    DuplicateBeacon {
-        /// The requested service id, resolved against the document's DID.
-        id: String,
-    },
-
     /// The core issued a beacon-signal request whose path is not
     /// `/address/{address}/txs`, so the client cannot tell which beacon
     /// address the history it fetches belongs to — and the core requires each
@@ -699,13 +690,6 @@ mod tests {
             .spec_code(),
             None
         );
-        assert_eq!(
-            Error::DuplicateBeacon {
-                id: "x".to_string()
-            }
-            .spec_code(),
-            None
-        );
     }
 
     /// A beacon lookup refusal names the id the caller asked for, in the
@@ -718,13 +702,6 @@ mod tests {
             }
             .to_string(),
             "the document declares no beacon service `did:btcr2:k1x#initialP2WPKH`"
-        );
-        assert_eq!(
-            Error::DuplicateBeacon {
-                id: "did:btcr2:k1x#dup".to_string()
-            }
-            .to_string(),
-            "the document declares more than one beacon service `did:btcr2:k1x#dup`"
         );
     }
 
@@ -875,7 +852,7 @@ mod tests {
     #[test]
     fn every_error_variant_has_an_explicit_message() {
         for (name, count) in [
-            ("Error", 21),
+            ("Error", 20),
             ("TransportError", 5),
             ("DirectoryStoreError", 5),
             ("GatewayUrlError", 6),
@@ -1011,9 +988,6 @@ mod tests {
                 found_confirmed_sats: 1,
             },
             Error::NoBeacon {
-                id: "x".to_string(),
-            },
-            Error::DuplicateBeacon {
                 id: "x".to_string(),
             },
             Error::UnroutableRequest("/blocks/tip/height".to_string()),

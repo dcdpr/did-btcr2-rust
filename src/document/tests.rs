@@ -31,6 +31,7 @@ mod genesis;
 mod metadata;
 mod parsing;
 mod patch_bounds;
+mod repeated_items;
 mod round_trips;
 mod sidecar;
 mod signed_updates;

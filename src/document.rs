@@ -243,11 +243,10 @@ impl Document {
     /// and `<did>#initialP2WPKH` name the same service; an `id` with a scheme
     /// of its own, such as `urn:uuid:…`, is taken as written. The comparison
     /// is otherwise exact: a bare `initialP2WPKH` is the relative path
-    /// `<did>/initialP2WPKH`, and fragments are case-sensitive. A document may
-    /// declare one id twice; every match is yielded, so a caller can refuse the
-    /// ambiguity instead of taking the first. A caller holding a
-    /// [`ServiceId`](crate::beacon::ServiceId) compares it with `==` instead. No
-    /// I/O is performed.
+    /// `<did>/initialP2WPKH`, and fragments are case-sensitive. A document that
+    /// declares one id twice does not parse, so at most one beacon is yielded.
+    /// A caller holding a [`ServiceId`](crate::beacon::ServiceId) compares it
+    /// with `==` instead. No I/O is performed.
     pub fn beacons_with_id<'d>(&'d self, id: &str) -> impl Iterator<Item = &'d Beacon> + use<'d> {
         let wanted = absolutize_did_url(id, &self.fields.id);
         self.fields

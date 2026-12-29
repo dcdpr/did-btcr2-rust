@@ -301,9 +301,8 @@ enum CliRunError {
 
     /// `--beacon` matches more than one beacon of the resolved document, so
     /// the CLI does not guess which one announces. The message lists the
-    /// matching ids and gives no advice: a document that declares one id
-    /// more than once lists it more than once, and no value names one of
-    /// those beacons.
+    /// matching ids, which differ: a document that declares one id more than
+    /// once does not parse.
     #[error("--beacon {requested} matches more than one beacon: {ids}")]
     AmbiguousBeacon {
         /// The `--beacon` value, or the default when the flag is omitted.
@@ -863,9 +862,8 @@ fn resolution_output(result: &ResolutionResult) -> Result<String, serde_json::Er
 /// reports a CAS or SMT service by name. A service whose relative id is
 /// spelled like an address type is named by its full DID URL. Without the
 /// flag the type is `P2WPKH`, and a document with no such beacon is refused as
-/// for the explicit flag. A value matching several Singleton beacons, or a
-/// service id the document declares more than once, is refused as
-/// `AmbiguousBeacon`.
+/// for the explicit flag. An address type matching several Singleton beacons is
+/// refused as `AmbiguousBeacon`; a service id names at most one beacon.
 fn select_beacon<'d>(
     doc: &'d did_btcr2::Document,
     flag: Option<&str>,

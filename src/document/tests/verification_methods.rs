@@ -30,7 +30,7 @@ fn embedded_source_method_json(did: &Did, id: &str) -> Value {
     })
 }
 
-const RELATIONSHIP_FIELDS: [&str; 4] = [
+pub(super) const RELATIONSHIP_FIELDS: [&str; 4] = [
     "authentication",
     "assertionMethod",
     "capabilityInvocation",
