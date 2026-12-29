@@ -55,8 +55,8 @@ at ephemeral ports: `smoke`, and `cas`, which drives `handle` over a real
 and the pinned suite issues GET only, so they claim no `CONFORMANCE.md` row
 (the binding note there lists them; `guard` checks the list against the file).
 See §10 for the vendored W3C suite that `guard` and `schema` read. `fixtures`
-reads the committed `w3c/localConfig.cjs`, `FIXTURES.md`, the demo sidecar,
-the minted `clean` fixture and the `chain-capture` RUNBOOK at compile time.
+reads the committed `w3c/localConfig.cjs`, `FIXTURES.md`, the minted `clean`
+fixture and the `chain-capture` RUNBOOK at compile time.
 `demo` drives `/demo` through `handle` and checks the page's vectors block
 against `test-suite/<path>/resolve/{input,output}.json` and the network
 README's scenario row (its Delivery cell and path link) at run time, skipping
@@ -871,9 +871,9 @@ does not read the submodule):
   key with `resolutionOptions` `{"versionId": "2"}` (the shape the pinned suite
   iterates), that the endpoint is the resolver path, and that both DIDs appear
   verbatim in `FIXTURES.md`, whose mainnet part must hold no 64-hex token. Its `FIXTURES.md` §7 rows cover the funded
-  mutinynet demo DIDs: exactly two, mutinynet / version 1 / `k1`, every 64-hex
-  token on a line labelled `txid`; `demo/updated-v2.sidecar.json` parses as
-  `SidecarData`, holds one update and names the §7.1 DID; and the minted
+  mutinynet demo DID: exactly one, mutinynet / version 1 / `k1`, the retired
+  one named only without its `did:btcr2:` prefix, every 64-hex token on a line
+  labelled `txid`; and the minted
   `fixtures/chain/minted/clean-rotating-beacons.json` holds the §7.2 DID on
   mutinynet at the recorded tip, with the recorded signal txids and heights,
   three sidecar updates and the `versionId "4"` / deactivated end state, the
