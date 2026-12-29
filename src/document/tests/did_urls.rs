@@ -161,3 +161,34 @@ fn remove_dot_segments_matches_rfc_3986_examples() {
     assert_eq!(remove_dot_segments("/../key-1"), "/key-1");
     assert_eq!(remove_dot_segments("/a/b/.."), "/a/");
 }
+
+/// Each rule of RFC 3986 §5.2.4 on its own, and a path of many segments: a
+/// document may hold one as long as its size bound allows.
+#[test]
+fn remove_dot_segments_applies_each_rule() {
+    for (rule, path, expected) in [
+        ("A", "../a", "a"),
+        ("A", "./a", "a"),
+        ("B", "/a/./b", "/a/b"),
+        ("B", "/a/.", "/a/"),
+        ("C", "/a/../b", "/b"),
+        ("C", "/a/..", "/"),
+        ("D", ".", ""),
+        ("D", "..", ""),
+        ("E", "/.a/..b//c", "/.a/..b//c"),
+        ("E", "é/ü", "é/ü"),
+    ] {
+        assert_eq!(remove_dot_segments(path), expected, "{rule}: {path}");
+    }
+
+    let many = 50_000;
+    assert_eq!(remove_dot_segments(&"/a".repeat(many)), "/a".repeat(many));
+    assert_eq!(
+        remove_dot_segments(&format!("{}/b", "/a/..".repeat(many))),
+        "/b"
+    );
+    assert_eq!(
+        remove_dot_segments(&format!("{}/b", "/.".repeat(many))),
+        "/b"
+    );
+}
