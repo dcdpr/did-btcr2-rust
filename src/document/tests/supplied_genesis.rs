@@ -6,10 +6,10 @@ use super::*;
 /// Genesis bytes a caller supplied, once parsed, go through the checks
 /// the same document in the sidecar gets, with the codes resolve.md:86-87
 /// give each origin: the same document for a valid genesis; for a number
-/// no double holds and a document with the wrong hash,
-/// `INVALID_DID_DOCUMENT` from content but `INVALID_OPTIONS` from the
-/// sidecar; for a non-conformant document and one past a document bound,
-/// the same code and detail from both.
+/// no double holds, a document with the wrong hash and one past a document
+/// bound, `INVALID_DID_DOCUMENT` from content but `INVALID_OPTIONS` from the
+/// sidecar; for a non-conformant document, the same code and detail from
+/// both.
 #[test]
 fn a_supplied_genesis_gets_the_checks_of_a_sidecar_one_with_its_own_codes() {
     let valid = genesis_with_placeholder_in_an_endpoint();
@@ -53,7 +53,7 @@ fn a_supplied_genesis_gets_the_checks_of_a_sidecar_one_with_its_own_codes() {
             "past a document bound",
             x1_did_for(&oversized_intermediate),
             oversized,
-            Some((InvalidDidDocument, InvalidDidDocument)),
+            Some((InvalidDidDocument, InvalidOptions)),
         ),
     ];
     for (name, did, genesis, codes) in cases {
@@ -66,6 +66,11 @@ fn a_supplied_genesis_gets_the_checks_of_a_sidecar_one_with_its_own_codes() {
                 assert_eq!(sidecar.code(), sidecar_code, "{name}: {sidecar:?}");
                 if content_code == sidecar_code {
                     assert_same_error(&supplied, &sidecar);
+                }
+                if name == "past a document bound" {
+                    for err in [&supplied, &sidecar] {
+                        crate::error::assert_keeps_cause::<crate::limits::LimitBreach>(err);
+                    }
                 }
             }
             (supplied, sidecar, _) => {
@@ -222,9 +227,9 @@ fn an_oversized_supplied_genesis_that_is_not_the_content_is_missing_genesis_docu
 }
 
 /// Genesis bytes over the document size bound are refused before the
-/// parse with the code and wording the same document gets in the
-/// sidecar (`INVALID_DID_DOCUMENT`, past a document bound) and the size
-/// breach as the cause.
+/// parse as `INVALID_DID_DOCUMENT` with the size breach as the cause: the DID
+/// committed to these bytes, so the fault is the document's. The same
+/// document in the sidecar is `INVALID_OPTIONS`.
 #[test]
 fn an_oversized_supplied_genesis_is_invalid_did_document() {
     let bytes = vec![b' '; crate::limits::MAX_DOCUMENT_BYTES + 1];
@@ -432,8 +437,9 @@ fn a_supplied_genesis_that_is_not_conformant_is_invalid_did_document() {
 
 /// Genesis bytes within the raw size bound whose document is past the
 /// depth bound are refused by the scan of their text before the parse,
-/// with the code and cause the sidecar path's bounds check gives the
-/// same document, not by the raw size check.
+/// with the cause the sidecar path's bounds check gives the same document,
+/// not by the raw size check. The code is `INVALID_DID_DOCUMENT`, where the
+/// sidecar's is `INVALID_OPTIONS`.
 #[test]
 fn a_supplied_genesis_past_a_document_bound_is_invalid_did_document() {
     let mut nested = json!({});

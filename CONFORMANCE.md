@@ -292,8 +292,8 @@ implementation's choices and have been raised with the spec editors.
 
 | Limit | Value | Checked | Failure |
 |-------|-------|---------|---------|
-| Document size, in UTF-8 bytes of the RFC 8785 (JCS) serialization the document hash is computed over | `262144` | The genesis document, when resolving and when creating an x1 DID: an x1 genesis before placeholder substitution and again after it (creation refuses it, so no DID is minted that resolution rejects). After each JSON Patch operation, when resolving and when constructing an update. | `INVALID_DID_DOCUMENT` (genesis, at resolution and at creation), `INVALID_DID_UPDATE` (update, before `targetHash` is compared) |
-| Nesting depth, in containers with the root at 1 | `64` | As above, on the parsed document. First on the text, before it is parsed, so the code does not change past the JSON parser's own nesting limit: a genesis document or CAS Announcement fetched by its hash, at the bound itself; an update fetched by its hash, `3` more levels for its envelope; sidecar text, `5` more | `INVALID_DID_DOCUMENT` (genesis: fetched, or a sidecar one whose hash matches), `INVALID_DID_UPDATE` (a fetched update or CAS Announcement), `INVALID_OPTIONS` (sidecar text, wherever it nests too deep, an `updates` entry included, before any hash is computed), at any depth |
+| Document size, in UTF-8 bytes of the RFC 8785 (JCS) serialization the document hash is computed over | `262144` | The genesis document, when resolving and when creating an x1 DID: an x1 genesis before placeholder substitution and again after it (creation refuses it, so no DID is minted that resolution rejects). A sidecar genesis is checked before its numbers and its hash. After each JSON Patch operation, when resolving and when constructing an update. | `INVALID_OPTIONS` (a sidecar genesis, whether or not its hash would match), `INVALID_DID_DOCUMENT` (genesis: fetched, at creation, or pushed past the bound by placeholder substitution), `INVALID_DID_UPDATE` (update, before `targetHash` is compared) |
+| Nesting depth, in containers with the root at 1 | `64` | As above, on the parsed document. First on the text, before it is parsed, so the code does not change past the JSON parser's own nesting limit: a genesis document or CAS Announcement fetched by its hash, at the bound itself; an update fetched by its hash, `3` more levels for its envelope; sidecar text, `5` more | `INVALID_DID_DOCUMENT` (genesis: fetched, or at creation), `INVALID_DID_UPDATE` (a fetched update or CAS Announcement), `INVALID_OPTIONS` (sidecar text, wherever it nests too deep, an `updates` entry included, before any hash is computed; a sidecar genesis document, before it is hashed), at any depth past the bound |
 | JSON Patch operations per update | `1000` | Update parser and update construction | `INVALID_DID_UPDATE` |
 | Beacons per DID document | `32` | Before each Find Beacon Signals round, including the round that follows an update which is the requested `versionId` or deactivates the DID (that round precedes those stops, did-btcr2/src/operations/resolve.md:43-49), so such an update past the limit fails resolution. Also when creating an x1 DID and when constructing an update, which are refused before the DID is returned or the update is signed, so this implementation never produces a DID or update its resolver refuses | `RESOURCE_LIMIT_EXCEEDED` |
 | Upstream requests per resolution (`did-btcr2-client`) | `1000` by default, configurable (`Client::with_request_budget`, `--request-budget`) | Before each transport call: chain tip, history page, block | `RESOURCE_LIMIT_EXCEEDED` |
@@ -335,10 +335,10 @@ no double holds exactly, such as `9007199254740993` (2^53 + 1), at any depth: in
 update (`INVALID_DID_UPDATE` from the update parser; a sidecar `updates` entry gets it when
 a signal announces it, and has no effect otherwise), in a DID document
 (`INVALID_DID_DOCUMENT`; a sidecar genesis document is checked before its hash is
-compared, and refused as `INVALID_OPTIONS`, as a hash mismatch is, since its hash cannot
-vouch for it), and when constructing an update (refused before signing). Without the
-check `9007199254740993` and `9007199254740992` share a canonical form, a hash and a
-signature, yet resolve to different documents.
+compared, after the size and depth bounds, and refused as `INVALID_OPTIONS`, as a hash
+mismatch is, since its hash cannot vouch for it), and when constructing an update (refused
+before signing). Without the check `9007199254740993` and `9007199254740992` share a
+canonical form, a hash and a signature, yet resolve to different documents.
 
 A decimal or exponent literal is accepted and canonicalized as the double it rounds to, as
 in RFC 8785's own examples. Duplicate member names, the other I-JSON rule RFC 8785 §3.1

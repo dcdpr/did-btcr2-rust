@@ -418,6 +418,16 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Changed
 
+- **Breaking:** `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: a
+  sidecar `genesisDocument` past the document size or depth bound is
+  `INVALID_OPTIONS`, refused before it is hashed and with the `LimitBreach` as
+  its source; the HTTP binding answers 400. One whose hash is the DID's genesis
+  bytes was `INVALID_DID_DOCUMENT` (500); one with another hash keeps its code
+  and now names the bound. The bounds are this implementation's own, and without
+  the hash it is not known whether the document is the DID's. A genesis document
+  fetched by its hash, one that placeholder substitution pushes past the size
+  bound, and creation stay `INVALID_DID_DOCUMENT`. This supersedes "A genesis
+  document within the envelope is still judged by its hash first" below.
 - `did-btcr2`: `Document::construct_signed_update` and `Document::deactivate`
   verify the update's proof, by the verifier resolution uses, before they return
   the update. A proof that does not verify is `INVALID_DID_UPDATE`, so a faulty

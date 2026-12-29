@@ -2894,17 +2894,21 @@ fn render_matrix() -> String {
         "| Document size, in UTF-8 bytes of the RFC 8785 (JCS) serialization the document hash is \
          computed over | `{bytes}` | The genesis document, when resolving and when creating an x1 DID: an x1 \
          genesis before placeholder substitution and again after it (creation refuses it, so no \
-         DID is minted that resolution rejects). After each JSON Patch operation, when resolving \
-         and when constructing an update. | `INVALID_DID_DOCUMENT` (genesis, at resolution and at \
-         creation), `INVALID_DID_UPDATE` (update, before `targetHash` is compared) |\n\
+         DID is minted that resolution rejects). A sidecar genesis is checked before its numbers \
+         and its hash. After each JSON Patch operation, when resolving \
+         and when constructing an update. | `INVALID_OPTIONS` (a sidecar genesis, whether or not \
+         its hash would match), `INVALID_DID_DOCUMENT` (genesis: fetched, at creation, or pushed \
+         past the bound by placeholder substitution), `INVALID_DID_UPDATE` (update, before \
+         `targetHash` is compared) |\n\
          | Nesting depth, in containers with the root at 1 | `{depth}` | As above, on the parsed \
          document. First on the text, before it is parsed, so the code does not change past the \
          JSON parser's own nesting limit: a genesis document or CAS Announcement fetched by its \
          hash, at the bound itself; an update fetched by its hash, `{update_extra}` more levels \
          for its envelope; sidecar text, `{sidecar_extra}` more | `INVALID_DID_DOCUMENT` \
-         (genesis: fetched, or a sidecar one whose hash matches), `INVALID_DID_UPDATE` (a fetched \
+         (genesis: fetched, or at creation), `INVALID_DID_UPDATE` (a fetched \
          update or CAS Announcement), `INVALID_OPTIONS` (sidecar text, wherever it nests too \
-         deep, an `updates` entry included, before any hash is computed), at any depth |\n\
+         deep, an `updates` entry included, before any hash is computed; a sidecar genesis \
+         document, before it is hashed), at any depth past the bound |\n\
          | JSON Patch operations per update | `{ops}` | Update parser and update construction | \
          `INVALID_DID_UPDATE` |\n\
          | Beacons per DID document | `{beacons}` | Before each Find Beacon Signals round, \
@@ -2975,10 +2979,10 @@ fn render_matrix() -> String {
          update (`INVALID_DID_UPDATE` from the update parser; a sidecar `updates` entry gets it when\n\
          a signal announces it, and has no effect otherwise), in a DID document\n\
          (`INVALID_DID_DOCUMENT`; a sidecar genesis document is checked before its hash is\n\
-         compared, and refused as `INVALID_OPTIONS`, as a hash mismatch is, since its hash cannot\n\
-         vouch for it), and when constructing an update (refused before signing). Without the\n\
-         check `9007199254740993` and `9007199254740992` share a canonical form, a hash and a\n\
-         signature, yet resolve to different documents.\n\n",
+         compared, after the size and depth bounds, and refused as `INVALID_OPTIONS`, as a hash\n\
+         mismatch is, since its hash cannot vouch for it), and when constructing an update (refused\n\
+         before signing). Without the check `9007199254740993` and `9007199254740992` share a\n\
+         canonical form, a hash and a signature, yet resolve to different documents.\n\n",
     );
     out.push_str(
         "A decimal or exponent literal is accepted and canonicalized as the double it rounds to, as\n\

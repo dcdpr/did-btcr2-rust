@@ -717,7 +717,9 @@ fn expect_invalid_did_document(result: Result<InitialDocument, Btcr2Error>) -> S
 fn from_did_rejects_an_external_genesis_past_the_size_bound_before_substitution() {
     let (genesis, intermediate) = oversized_intermediate();
     let did = x1_did_for(&intermediate);
-    let msg = expect_invalid_did_document(resolve_genesis(&did, genesis));
+    let err = resolve_genesis(&did, genesis).expect_err("the genesis is past the size bound");
+    assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+    let msg = err.rendered_detail();
     assert!(msg.contains("before placeholder substitution"), "{msg}");
     assert!(msg.contains("exceeds 262144 bytes"), "{msg}");
 }
@@ -732,10 +734,9 @@ fn from_did_rejects_an_external_genesis_that_substitution_pushes_past_the_size_b
 }
 
 /// A shipped genesis that is both oversized and has a hash other than the
-/// DID's genesis bytes is `INVALID_OPTIONS` (resolve.md:86): the hash is
-/// judged first.
+/// DID's genesis bytes is `INVALID_OPTIONS` for its size: it is not hashed.
 #[test]
-fn from_did_judges_the_genesis_hash_before_the_size_bound() {
+fn from_did_judges_the_size_bound_before_the_genesis_hash() {
     let small = IntermediateDocument::from_json_value(
         genesis_with_placeholder_in_an_endpoint(),
         Network::Regtest,
@@ -744,10 +745,98 @@ fn from_did_judges_the_genesis_hash_before_the_size_bound() {
     let (did, _) = InitialDocument::from_external_intermediate(small, None, Some(Network::Regtest))
         .expect("the small genesis mints an x1 DID");
     let (oversized, _) = oversized_intermediate();
-    let err = resolve_genesis(&did, oversized).expect_err("the genesis does not match");
+    let err = resolve_genesis(&did, oversized).expect_err("the genesis is past the size bound");
     let details = err.problem_details();
     let kind = details["type"].as_str().expect("type is a string");
     assert!(kind.ends_with("#INVALID_OPTIONS"), "{kind}");
+    let breach = crate::error::assert_keeps_cause::<crate::limits::LimitBreach>(&err);
+    assert_eq!(*breach, SIZE_BREACH);
+}
+
+/// The detail of a genesis document past a bound before substitution.
+const PAST_BOUND: &str =
+    "the genesis document is past a document bound before placeholder substitution";
+
+const SIZE_BREACH: crate::limits::LimitBreach = crate::limits::LimitBreach::Size {
+    limit: crate::limits::MAX_DOCUMENT_BYTES,
+};
+const DEPTH_BREACH: crate::limits::LimitBreach = crate::limits::LimitBreach::Depth {
+    limit: crate::limits::MAX_DOCUMENT_DEPTH,
+};
+
+/// A sidecar `genesisDocument` given as a value has passed no scan of its
+/// text, so the core bounds it itself, before its numbers, its hash and its
+/// shape: past a bound it is `INVALID_OPTIONS`, whether or not it is the
+/// document the DID commits to.
+#[test]
+fn a_sidecar_genesis_past_a_bound_is_invalid_options_whatever_its_hash() {
+    let (oversized, _) = oversized_intermediate();
+    let mut oversized_with_a_number = oversized.clone();
+    oversized_with_a_number["n"] = json!(9_007_199_254_740_993u64);
+    let array: Value =
+        serde_json::from_str(&format!("{}{}", "[".repeat(65), "]".repeat(65))).expect("JSON");
+    let another = x1_did_over(&genesis_with_placeholder_in_an_endpoint());
+    for (name, genesis, expected) in [
+        ("oversized", oversized, SIZE_BREACH),
+        ("65 deep", genesis_at_depth(65), DEPTH_BREACH),
+        ("68 deep", genesis_at_depth(68), DEPTH_BREACH),
+        ("80 deep", genesis_at_depth(80), DEPTH_BREACH),
+        (
+            "oversized and holding 2^53 + 1",
+            oversized_with_a_number,
+            SIZE_BREACH,
+        ),
+        ("an array 65 deep", array, DEPTH_BREACH),
+    ] {
+        for did in [&x1_did_over(&genesis), &another] {
+            let err = resolve_genesis(did, genesis.clone()).expect_err(name);
+            assert_eq!(err.code(), ErrorCode::InvalidOptions, "{name}: {err:?}");
+            assert_eq!(err.detail(), PAST_BOUND, "{name}");
+            let breach = crate::error::assert_keeps_cause::<crate::limits::LimitBreach>(&err);
+            assert_eq!(*breach, expected, "{name}");
+        }
+    }
+}
+
+/// At the depth bound itself the genesis document is hashed and judged by its
+/// hash: the one the DID commits to resolves, and any other is the hash
+/// mismatch.
+#[test]
+fn a_sidecar_genesis_at_the_depth_bound_is_judged_by_its_hash() {
+    let genesis = genesis_at_depth(crate::limits::MAX_DOCUMENT_DEPTH);
+    let did = x1_did_over(&genesis);
+    let resolved = resolve_genesis(&did, genesis.clone()).expect("within the bounds");
+    assert_eq!(resolved.fields.id, did);
+
+    let another = x1_did_over(&genesis_with_placeholder_in_an_endpoint());
+    let err = resolve_genesis(&another, genesis).expect_err("another document");
+    assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+    assert!(
+        err.detail()
+            .starts_with("the genesisDocument does not match the DID's genesis hash"),
+        "{err:?}"
+    );
+}
+
+/// Creation past a bound is the document's fault, not an option's:
+/// `INVALID_DID_DOCUMENT` with the breach as its cause, and no DID.
+#[test]
+fn from_external_intermediate_keeps_the_bound_it_refused_as_the_cause() {
+    for (genesis, expected) in [
+        (oversized_intermediate().0, SIZE_BREACH),
+        (genesis_at_depth(65), DEPTH_BREACH),
+    ] {
+        let intermediate = IntermediateDocument::from_json_value(genesis, Network::Regtest)
+            .expect("the genesis parses as an intermediate document");
+        let err =
+            InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest))
+                .map(|(did, _)| did)
+                .expect_err("the genesis is past a bound");
+        assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{err:?}");
+        assert_eq!(err.detail(), PAST_BOUND);
+        let breach = crate::error::assert_keeps_cause::<crate::limits::LimitBreach>(&err);
+        assert_eq!(*breach, expected);
+    }
 }
 
 #[test]

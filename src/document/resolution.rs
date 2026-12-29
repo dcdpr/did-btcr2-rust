@@ -730,11 +730,11 @@ impl SidecarData {
     /// ([`crate::limits::text_depth_breach`]). Sidecar text may nest
     /// [`crate::limits::SIDECAR_TEXT_EXTRA_DEPTH`] levels around a document
     /// (the sidecar object, `updates`, an update, its `patch`, an operation),
-    /// so a genesis document 65 to 68 deep passes the scan. It is judged when
-    /// the DID is resolved, by its hash before its structure:
-    /// [`ErrorCode::InvalidOptions`](crate::error::ErrorCode::InvalidOptions) when the hash differs, the document
-    /// bound's [`ErrorCode::InvalidDidDocument`](crate::error::ErrorCode::InvalidDidDocument) when it matches. Text nested past
-    /// that is refused here with [`crate::limits::LimitBreach::Depth`] as the
+    /// so a genesis document 65 to 68 deep passes the scan. The document bound
+    /// refuses it when the DID is resolved, before it is hashed, so a genesis
+    /// document past the bound is
+    /// [`ErrorCode::InvalidOptions`](crate::error::ErrorCode::InvalidOptions) at every depth. Text nested
+    /// deeper than the scan allows is refused here with [`crate::limits::LimitBreach::Depth`] as the
     /// cause, before any hash, since text past serde_json's own nesting limit
     /// cannot be parsed to be hashed. Under `genesisDocument` that refusal is
     /// [`ErrorCode::InvalidOptions`](crate::error::ErrorCode::InvalidOptions), whether or not the document's hash would

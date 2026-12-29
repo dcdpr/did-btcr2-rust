@@ -105,6 +105,11 @@ fn genesis_not_an_object() -> Btcr2Error {
     Btcr2Error::invalid_did_document("the Genesis Document is not a JSON object")
 }
 
+/// The detail of a genesis document refused before placeholder substitution
+/// because it is past a document bound, when resolving and when creating.
+const PAST_BOUND_BEFORE_SUBSTITUTION: &str =
+    "the genesis document is past a document bound before placeholder substitution";
+
 /// The checks an `x1` genesis document gets once it is a JSON value, in the
 /// order and with the codes resolve.md:86-87 give its `origin`, then its
 /// structure (resolve.md:101, `INVALID_DID_DOCUMENT`) and its bridging into
@@ -117,7 +122,12 @@ fn genesis_not_an_object() -> Btcr2Error {
 /// - [`GenesisOrigin::Content`] (resolve.md:87): the shape first, then the
 ///   hash, both `INVALID_DID_DOCUMENT`.
 ///
-/// For both, the numbers (I-JSON) are checked before the hash.
+/// For both, two checks come before the hash, with the code of a hash
+/// mismatch: the document bounds ([`limits::check_document`]), so that no
+/// document past them is canonicalized, and then the numbers (I-JSON). The
+/// bounds are this implementation's own. Without the hash it is not known
+/// whether a sidecar document past them is the one the DID committed to, so
+/// the refusal is of the option, not of the DID.
 fn initial_from_genesis_value(
     did: &Did,
     hash: Sha256Hash,
@@ -134,8 +144,13 @@ fn initial_from_genesis_value(
     if origin == GenesisOrigin::Content && !genesis.is_object() {
         return Err(genesis_not_an_object());
     }
+    // A sidecar given as a parsed value has passed no scan of its text, so
+    // this is the first bound such a document meets. The walk stops at the
+    // bound and serializes nothing.
+    limits::check_document(genesis)
+        .map_err(|breach| refuse(PAST_BOUND_BEFORE_SUBSTITUTION).with_source(breach))?;
     // Hash the document AS SHIPPED and compare it to `genesis_bytes` before
-    // anything else reads it. The genesis bytes are the hash of the document
+    // its content is read. The genesis bytes are the hash of the document
     // as created, before any substitution, so a genesis document that
     // spells its own full DID somewhere is not judged on a
     // reverse-substituted copy. Numbers first: RFC 8785 writes 2^53 + 1 as
@@ -210,6 +225,14 @@ impl InitialDocument {
         version: Option<DidVersion>,
         network: Option<Network>,
     ) -> Result<(Did, Self), Btcr2Error> {
+        // Substitution only lengthens strings and never changes nesting, so an
+        // intermediate document past a bound is past it after substitution too.
+        // Refuse it before it is hashed and before the serialized, substituted
+        // copy is built (each placeholder grows about sixfold). The exact check
+        // runs on the result.
+        limits::check_document(doc.as_ref()).map_err(|breach| {
+            Btcr2Error::invalid_did_document(PAST_BOUND_BEFORE_SUBSTITUTION).with_source(breach)
+        })?;
         let hash = genesis_hash(&doc)?;
 
         let id_type = IdType::External(hash);
@@ -228,10 +251,10 @@ impl InitialDocument {
         .expect("default DidVersion + default Network + 32-byte External hash payload always encode to a valid did:btcr2 string");
 
         // An externally-authored intermediate document can be structurally valid
-        // as an intermediate document and still fail as an initial document: past
-        // a size or nesting bound, malformed once the placeholder is replaced, or
-        // with an `id` that is not the DID. Each surfaces as a typed error here,
-        // never a panic.
+        // as an intermediate document and still fail as an initial document:
+        // malformed once the placeholder is replaced, with an `id` that is not
+        // the DID, or pushed past the size bound by the substitution. Each
+        // surfaces as a typed error here, never a panic.
         let initial_document = doc.into_initial(&did)?;
         // Resolution refuses a genesis past the document bounds as
         // INVALID_DID_DOCUMENT; refuse it here too, before the DID is returned.
@@ -278,11 +301,15 @@ impl InitialDocument {
     // Spec section 7.2.1
     /// Create an initial document from an existing DID.
     ///
-    /// The initial document, generated (k1) or supplied by the sidecar (x1),
-    /// must be within the bounds in [`crate::limits`]; past either one it is
-    /// `INVALID_DID_DOCUMENT`. For x1 the genesis hash is judged first. An x1
-    /// DID whose sidecar has no genesis document is `MISSING_GENESIS_DOCUMENT`
-    /// here, while [`Document::resolve`] asks the caller for it.
+    /// An x1 genesis document in the sidecar must be within the bounds in
+    /// [`crate::limits`]; past either one it is `INVALID_OPTIONS`, before it is
+    /// hashed, whether or not it is the document the DID commits to. Within
+    /// them its hash is judged before its structure. The initial document,
+    /// generated (k1) or built from the genesis document by placeholder
+    /// substitution (x1), must be within the same bounds; one that substitution
+    /// pushes past the size bound is `INVALID_DID_DOCUMENT`. An x1 DID whose
+    /// sidecar has no genesis document is `MISSING_GENESIS_DOCUMENT` here, while
+    /// [`Document::resolve`] asks the caller for it.
     pub fn from_did(did: &Did, resolution_options: &ResolutionOptions) -> Result<Self, Btcr2Error> {
         match Self::genesis_for_resolve(did, resolution_options)? {
             GenesisSource::Established(initial) => Ok(initial),
@@ -313,8 +340,9 @@ impl InitialDocument {
 
     /// The genesis document a caller supplied by `hash` (`genesis_bytes`) as
     /// content retrieved from CAS, parsed, judged as resolve.md:87 orders it:
-    /// its shape, numbers and hash, every fault `INVALID_DID_DOCUMENT`; then
-    /// its structure and the document bounds.
+    /// its shape, then the document bounds and its numbers, then its hash, and
+    /// then its structure and the bounds of the substituted document. Every
+    /// fault is `INVALID_DID_DOCUMENT`.
     pub(crate) fn from_supplied_genesis(
         did: &Did,
         hash: Sha256Hash,
@@ -362,9 +390,10 @@ impl InitialDocument {
     ) -> Result<Option<Self>, Btcr2Error> {
         // Step 1: obtain the initial document from the sidecar's
         // `genesisDocument`, the intermediate (placeholder-DID) document. It is
-        // judged in the spec's order: its numbers (I-JSON), then its hash as
-        // shipped against the External `genesisBytes` (resolve.md:86, both
-        // INVALID_OPTIONS), then its shape (resolve.md:86,
+        // first checked against the document bounds and for its numbers
+        // (I-JSON), and then judged in the spec's order: its hash as shipped
+        // against the External `genesisBytes` (resolve.md:86, INVALID_OPTIONS
+        // as for the two checks before it), then its shape (resolve.md:86,
         // INVALID_DID_DOCUMENT), and only then its structure (resolve.md:101,
         // and the Beacon Address parse of resolve.md:136, both
         // INVALID_DID_DOCUMENT), before it is bridged into an initial document
@@ -385,8 +414,8 @@ impl InitialDocument {
             initial_from_genesis_value(did, hash, genesis, GenesisOrigin::Sidecar)?;
 
         // Step 3: Validate conformant DID document according to the DID Core 1.1 specification
-        // The document bounds are checked twice: `into_initial` refuses an
-        // intermediate document already past them before substitution, and
+        // The document bounds are checked twice: `initial_from_genesis_value`
+        // refuses a genesis document already past them before it is hashed, and
         // `genesis_for_resolve` checks the initial document returned here
         // exactly (`check_genesis_bounds`).
 
@@ -450,23 +479,14 @@ impl IntermediateDocument {
     /// external vector with updates by
     /// `external_source_hash_is_the_initial_document_after_placeholder_substitution`.
     ///
-    /// A document past the size or nesting bound in [`crate::limits`] is
-    /// refused before substitution, as `INVALID_DID_DOCUMENT`. So is one whose
-    /// `id` is not `did` after substitution: a genesis document that names
-    /// another DID hashes to an x1 DID of its own, and the resolved document's
-    /// `id` MUST be the DID that was resolved (DID Resolution, `didDocument`).
-    /// Both the create and the resolve path build the initial document here.
+    /// Both the create and the resolve path build the initial document here,
+    /// and both have refused a document past a bound in [`crate::limits`]
+    /// before they hashed it, so this function checks no bound. A document
+    /// whose `id` is not `did` after substitution is refused as
+    /// `INVALID_DID_DOCUMENT`: a genesis document that names another DID hashes
+    /// to an x1 DID of its own, and the resolved document's `id` MUST be the
+    /// DID that was resolved (DID Resolution, `didDocument`).
     pub(crate) fn into_initial(self, did: &Did) -> Result<InitialDocument, Btcr2Error> {
-        // Substitution only lengthens strings and never changes nesting, so an
-        // intermediate document past a bound is past it after substitution too.
-        // Refuse it before the serialized, substituted copy is built (each
-        // placeholder grows about sixfold). The exact check runs on the result.
-        limits::check_document(&self.json_data).map_err(|breach| {
-            Btcr2Error::invalid_did_document(
-                "the genesis document is past a document bound before placeholder substitution",
-            )
-            .with_source(breach)
-        })?;
         // resolve.md:101: serialize with JCS, then replace on that text. The
         // mapped error is never reached: `canonicalize` fails only on a number
         // with no finite double value, which a `Value` holds only under

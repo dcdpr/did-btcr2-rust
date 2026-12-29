@@ -175,6 +175,22 @@ fn oversized_intermediate() -> (Value, IntermediateDocument) {
     (genesis, intermediate)
 }
 
+/// `levels` nested objects, each holding the next under `"a"`, as text.
+fn nested_objects_text(levels: usize) -> String {
+    let inner = levels.saturating_sub(1);
+    format!("{}{{}}{}", r#"{"a":"#.repeat(inner), "}".repeat(inner))
+}
+
+/// A genesis document nested exactly `depth` containers deep: the document is
+/// one, the nested objects of its `padding` member the rest.
+fn genesis_at_depth(depth: usize) -> Value {
+    let nested = serde_json::from_str(&nested_objects_text(depth - 1))
+        .expect("within serde_json's nesting limit");
+    let (genesis, _) = padded_intermediate(nested);
+    assert_eq!(crate::limits::depth(&genesis), depth);
+    genesis
+}
+
 /// The x1 DID that commits to `intermediate`, computed the way
 /// `from_external_intermediate` does (which now refuses these geneses).
 fn x1_did_for(intermediate: &IntermediateDocument) -> Did {
