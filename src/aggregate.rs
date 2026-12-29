@@ -4,7 +4,6 @@
 //! Announcement, which maps DIDs to the JSON Document Hashes of their BTCR2
 //! Signed Updates (did-btcr2/src/data-structures.md:425-427;
 //! did-btcr2/src/operations/resolve.md:170-174).
-#![warn(clippy::unwrap_used)]
 
 use crate::identifier::{Did, HashTextError, Sha256Hash, decode_hash_text};
 use onlyerror::Error;

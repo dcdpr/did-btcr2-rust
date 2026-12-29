@@ -3,15 +3,16 @@
 Usage: python3 -I -B test_mutate.py TREE
 
 TREE is a did-btcr2-rust tree (the real one or a copy); it is only read. Checks that
-mutate.py locates cited tests and classifies panics as the conformance guard does, that
-its HELPERS equal TOKEN_HELPERS in TREE/tests/conformance.rs, that --check reports a
+mutate.py locates cited tests, in inline modules and in module files, and classifies panics
+as the conformance guard does, that every test the catalogs cite resolves in TREE, that
+its HELPERS and TEST_CFGS equal TOKEN_HELPERS and TEST_CFGS in TREE/tests/conformance.rs, that --check reports a
 broken catalog, that the run refuses the real tree's target dir and a copy that is the
 real tree, lies inside it or contains it, that report.py --cited counts red per row, and
 that render_md.py renders the records mutate.py writes. Temporary files go to the system temp dir.
 Prints "ok" and exits 0, or names the first failed check and exits 1. The checks do not
 use assert, so they also hold under python3 -O.
 """
-import importlib.util, json, os, re, shutil, subprocess, sys, tempfile
+import glob, importlib.util, json, os, re, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MUTATE = os.path.join(HERE, "mutate.py")
@@ -45,8 +46,8 @@ mu.COPY = TREE
 # Every citation resolves to a span, as the conformance guard's find_test_in_source does.
 cites = [
     "document::tests::invalid_did_update_detail",
-    "document::tests::update_rejects_id_change",
-    "resolver::tests::minted_fork_raises_late_publishing",
+    "document::tests::signed_updates::update_rejects_id_change",
+    "resolver::tests::minted::minted_fork_raises_late_publishing",
     "identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did",
     "identifier::sha256_hash_serde_tests::sha256_hash_round_trips_as_base64url_no_pad",
     "update::tests::confirm_duplicate_in_range_mismatch_is_late_publishing",
@@ -62,39 +63,50 @@ for c in cites:
 check(mu.locate("document::tests::no_such_test_anywhere") is None,
       "locate of a missing fn must be None")
 
+# So does every test the catalogs cite.
+catalogs = sorted(glob.glob(os.path.join(HERE, "spec-*.json")))
+check(catalogs, "no spec-*.json beside this script")
+for path in catalogs:
+    with open(path, encoding="utf-8") as f:
+        for mutation in json.load(f):
+            for c in mutation["tests"]:
+                check(mu.locate(c) is not None,
+                      f"{os.path.basename(path)} {mutation['row']} {mutation['label']} cites {c}, "
+                      "which does not resolve")
+
 rel, span = mu.locate("document::tests::source_documents")
 check(mu.enclosing_fn(rel, span[0] + 2) == "source_documents",
       f"enclosing_fn at {rel}:{span[0] + 2} is {mu.enclosing_fn(rel, span[0] + 2)}, not source_documents")
-rel2, span2 = mu.locate("resolver::tests::minted_fork_raises_late_publishing")
+rel2, span2 = mu.locate("resolver::tests::minted::minted_fork_raises_late_publishing")
 mid = (span2[0] + span2[1]) // 2
 
 # Two scripted failures: one panics inside another fn (collateral), one inside its own body.
 out = f"""running 2 tests
-test document::tests::update_rejects_id_change ... FAILED
-test resolver::tests::minted_fork_raises_late_publishing ... FAILED
+test document::tests::signed_updates::update_rejects_id_change ... FAILED
+test resolver::tests::minted::minted_fork_raises_late_publishing ... FAILED
 
 failures:
 
----- document::tests::update_rejects_id_change stdout ----
+---- document::tests::signed_updates::update_rejects_id_change stdout ----
 
-thread 'document::tests::update_rejects_id_change' panicked at {rel}:{span[0]+2}:14:
+thread 'document::tests::signed_updates::update_rejects_id_change' panicked at {rel}:{span[0]+2}:14:
 the source documents build
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 
----- resolver::tests::minted_fork_raises_late_publishing stdout ----
+---- resolver::tests::minted::minted_fork_raises_late_publishing stdout ----
 
-thread 'resolver::tests::minted_fork_raises_late_publishing' panicked at {rel2}:{mid}:9:
+thread 'resolver::tests::minted::minted_fork_raises_late_publishing' panicked at {rel2}:{mid}:9:
 assertion `left == right` failed
 
 failures:
-    document::tests::update_rejects_id_change
-    resolver::tests::minted_fork_raises_late_publishing
+    document::tests::signed_updates::update_rejects_id_change
+    resolver::tests::minted::minted_fork_raises_late_publishing
 
 test result: FAILED. 0 passed; 2 failed
 """
 failed = mu.failed(out)
-check(failed == ["document::tests::update_rejects_id_change",
-                 "resolver::tests::minted_fork_raises_late_publishing"],
+check(failed == ["document::tests::signed_updates::update_rejects_id_change",
+                 "resolver::tests::minted::minted_fork_raises_late_publishing"],
       f"failed() parsed {failed}")
 collateral = mu.classify(failed[0], mu.first_panic(out, failed[0]))
 check(collateral.get("kind") == "collateral" and collateral.get("in") == "source_documents"
@@ -104,9 +116,9 @@ own = mu.classify(failed[1], mu.first_panic(out, failed[1]))
 check(own.get("kind") == "own" and own.get("at") == f"{rel2}:{mid}",
       f"a panic inside the test's own body classified {own}")
 hrel, hspan = mu.locate("document::tests::invalid_did_update_detail")
-helper = mu.classify("document::tests::update_rejects_id_change", (hrel, hspan[0] + 1, "x"))
+helper = mu.classify("document::tests::signed_updates::update_rejects_id_change", (hrel, hspan[0] + 1, "x"))
 check(helper.get("kind") == "helper", f"a panic inside a HELPERS fn classified {helper}")
-unlocated = mu.classify("document::tests::update_rejects_id_change", None)
+unlocated = mu.classify("document::tests::signed_updates::update_rejects_id_change", None)
 check(unlocated == {"kind": "unlocated"}, f"no panic line classified {unlocated}")
 
 # HELPERS must equal TOKEN_HELPERS, or a helper-located red would be called collateral.
@@ -118,8 +130,137 @@ token_helpers = re.findall(r'"([^"]+)"', m.group(1))
 check(token_helpers == mu.HELPERS,
       f"mutate.py HELPERS {mu.HELPERS} differ from tests/conformance.rs TOKEN_HELPERS {token_helpers}")
 
+# TEST_CFGS must be the guard's, or the two would resolve different citations.
+m = re.search(r"const TEST_CFGS: &\[&str\] = &\[(.*?)\];", conformance, re.S)
+check(m is not None, "tests/conformance.rs has no `const TEST_CFGS: &[&str] = &[...];`")
+test_cfgs = [raw or plain for raw, plain in re.findall(r'r#"(.*?)"#|"([^"]+)"', m.group(1))]
+check(test_cfgs == mu.TEST_CFGS,
+      f"mutate.py TEST_CFGS {mu.TEST_CFGS} differ from tests/conformance.rs TEST_CFGS {test_cfgs}")
+
 tmp = tempfile.mkdtemp()
 try:
+    # Module files are followed by the guard's rule, on the tree shapes its self-tests use.
+    TEST = "#[test]\nfn name() {\n    panic!();\n}\n"
+    PATH = '#[path = "%s"]\n'
+    modules = os.path.join(tmp, "modules")
+    for name, text in {
+        "src/lib.rs": "pub mod m;\nmod gone;\nmod inline {\n    fn other() {}\n}\n\n#[cfg(test)]\n" + PATH % "../tests/vectors/top.rs"
+                      + "pub(crate) mod top;\n" + PATH % "../tests/vectors/none.rs" + "mod gone_path;\n"
+                      + PATH % "not_rs.inc" + "mod not_rs;\n",
+        "src/not_rs.inc": TEST,
+        # Stale: lib.rs leads elsewhere, declares nothing, or holds an inline module.
+        "src/top.rs": "\n\n\n" + TEST + "\nfn stale() {}\n",
+        "src/gone_path.rs": TEST,
+        "src/undeclared.rs": TEST,
+        "src/undeclared_dir/mod.rs": TEST,
+        "src/inline.rs": TEST,
+        "src/m.rs": "mod tests;\nmod dir;\nmod gone;\n" + PATH % "../tests/vectors/none.rs"
+                    + "mod gone_path;\n" + PATH % "../tests/elsewhere.rs" + "mod elsewhere;\n"
+                    + '#[cfg_attr(test, path = "b.rs")]\nmod b;\n'
+                    + "mod a {\n    mod b;\n    " + PATH % "c.rs" + "    mod c;\n}\n\n" + TEST,
+        "src/m/tests.rs": "mod topic;\n#[cfg(test)]\n" + PATH % "../../tests/vectors/d.rs"
+                          + "// The drivers;\nmod vectors;\n\nmod inline {\n    #[test]\n    fn name() {}\n}\n",
+        "src/m/tests/topic.rs": TEST,
+        "src/m/dir/mod.rs": "mod kid;\n",
+        "src/m/dir/kid.rs": TEST,
+        "src/m/a/b.rs": TEST,
+        "src/m/a/c.rs": TEST,
+        "src/m/b.rs": TEST,
+        "src/c.rs": TEST,
+        "tests/elsewhere.rs": TEST,
+        "tests/vectors/d.rs": "mod kid;\n\n" + TEST + "\nfn other() {\n    panic!();\n}\n",
+        "tests/vectors/kid.rs": TEST,
+        "tests/vectors/d/kid.rs": "fn decoy() {}\n",
+        "tests/vectors/top.rs": "mod kid;\n\n" + TEST,
+    }.items():
+        path = os.path.join(modules, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+    mu.COPY = modules
+    for c, expected in [
+        ("m::tests::topic::name", ("src/m/tests/topic.rs", (2, 4))),
+        ("m::tests::inline::name", ("src/m/tests.rs", (9, 9))),
+        ("m::dir::kid::name", ("src/m/dir/kid.rs", (2, 4))),
+        ("m::a::b::name", ("src/m/a/b.rs", (2, 4))),
+        ("m::tests::vectors::name", ("tests/vectors/d.rs", (4, 6))),
+        ("m::tests::vectors::kid::name", ("tests/vectors/kid.rs", (2, 4))),
+        ("top::name", ("tests/vectors/top.rs", (4, 6))),
+        ("top::kid::name", ("tests/vectors/kid.rs", (2, 4))),
+        ("m::gone::name", None),
+        ("m::gone_path::name", None),
+        ("m::elsewhere::name", None),
+        ("gone::name", None),
+        ("gone_path::name", None),
+        ("not_rs::name", None),
+        ("top::stale", None),
+        ("undeclared::name", None),
+        ("undeclared_dir::name", None),
+        ("inline::name", None),
+        ("m::name", ("src/m.rs", (17, 19))),
+        ("m::tests::name", None),
+        ("m::tests::vectors::kid::other", None),
+        ("m::a::c::name", None),
+        ("m::b::name", None),
+    ]:
+        check(mu.locate(c) == expected, f"locate({c}) is {mu.locate(c)}, not {expected}")
+    # A cfg on the way to the test, in each place the guard judges: the mod line of a module
+    # in its own file, at the top level and below, that of an inline module, an inner
+    # attribute of a followed file and of an inline module, and the test itself.
+    def cfg_tree(attribute):
+        outer, inner = f"#[{attribute}]\n", f"#![{attribute}]\n"
+        return {
+            "src/lib.rs": "mod m;\nmod inner_top;\n" + outer + "mod top;\n",
+            "src/top.rs": TEST,
+            "src/inner_top.rs": "//! Docs.\n" + inner + "\n" + TEST,
+            "src/m.rs": outer + "mod file;\nmod inner_file;\nmod between;\n"
+                        + outer + "mod inline {\n    #[test]\n    fn name() {}\n}\n"
+                        + "mod inner_inline {\n    " + inner + "\n    #[test]\n    fn name() {}\n}\n"
+                        + outer + "#[test]\nfn first() {}\n#[test]\n" + outer + "fn last() {}\n"
+                        + f"#[{attribute}] // why;\n// Why;\n#[test]\nfn commented() {{}}\n",
+            "src/m/file.rs": TEST,
+            "src/m/inner_file.rs": "//! Docs.\n\n" + inner + "\n" + TEST,
+            "src/m/between.rs": inner + "mod kid;\n",
+            "src/m/between/kid.rs": TEST,
+        }
+
+    judged = ["top::name", "inner_top::name", "m::file::name", "m::inner_file::name",
+              "m::between::kid::name", "m::inline::name", "m::inner_inline::name", "m::first",
+              "m::last", "m::commented"]
+    for n, (attribute, passes) in enumerate([
+        ("cfg(test)", True),
+        ('cfg(any(test, feature = "test-support"))', True),
+        ("allow(dead_code)", True),
+        ("cfg(any())", False),
+        ("cfg(unix)", False),
+        ("cfg(not(test))", False),
+        ("cfg(all(test, unix))", False),
+        ('cfg(feature = "test-support")', False),
+        ("cfg_attr(unix, cfg(any()))", False),
+        ("cfg_attr(unix, ignore)", False),
+    ]):
+        mu.COPY = os.path.join(tmp, f"cfg-{n}")
+        for name, text in cfg_tree(attribute).items():
+            path = os.path.join(mu.COPY, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+        for c in judged:
+            check((mu.locate(c) is not None) == passes,
+                  f"locate({c}) under {attribute} is {mu.locate(c)}")
+    mu.COPY = modules
+
+    # rustc reports a module reached through #[path] by the unnormalized path.
+    raw = "src/m/../../tests/vectors/d.rs"
+    for file in (raw, os.path.join(modules, raw)):
+        rec = mu.classify("m::tests::vectors::name", (file, 5, "x"))
+        check(rec == {"kind": "own", "at": "tests/vectors/d.rs:5", "msg": "x"},
+              f"a panic at {file}:5, in the test's own body, classified {rec}")
+        rec = mu.classify("m::tests::vectors::name", (file, 9, "x"))
+        check(rec == {"kind": "collateral", "at": "tests/vectors/d.rs:9", "msg": "x", "in": "other"},
+              f"a panic at {file}:9, in another fn, classified {rec}")
+    mu.COPY = TREE
+
     # --check: one mutation whose old snippet occurs once, one whose snippet occurs nowhere.
     zcap = os.path.join(TREE, "src", "zcap.rs")
     with open(zcap, encoding="utf-8") as f:

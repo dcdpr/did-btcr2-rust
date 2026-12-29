@@ -12,15 +12,15 @@
 //!    typo'd join key that `index_guard` might otherwise accept as a "different"
 //!    row (an off-by-one with no obvious miss).
 //! 3. [`every_covered_row_names_a_real_test`] resolves every test a `Covered`
-//!    or `Partial` row cites against the crate's own `src/` and FAILS, naming
+//!    or `Partial` row cites against the crate's own source and FAILS, naming
 //!    the row and the citation, unless a `#[test] fn` of that name sits at
-//!    that module path and is not `#[ignore]`d. A `Partial` row must also cite
-//!    at least one test and name its missing clause. The supported citation
-//!    form is a library unit test in an inline module,
-//!    `<module>::<inline mod>…::<fn>` (see
-//!    [`check_citation`]); any other form (an integration test, a doctest, a
-//!    test in another crate, an out-of-line module) fails loud rather than
-//!    passing.
+//!    that module path, is not `#[ignore]`d and is under no `cfg` but those of
+//!    [`TEST_CFGS`]. A `Partial` row must also cite at least one test and name
+//!    its missing clause. The supported citation form is a library unit test,
+//!    `<module>::…::<fn>`, in modules that are inline or in their own files,
+//!    `#[path]` followed (see [`check_citation`]); any other form (an
+//!    integration test, a doctest, a test in another crate) fails loud rather
+//!    than passing.
 //! 4. [`conformance_md_matches_golden`] renders the matrix + gap list to a
 //!    committed `CONFORMANCE.md` golden and asserts they match (BLESS to refresh).
 //! 5. [`parent_index_method_section_matches_snapshot`] cross-checks the vendored
@@ -40,7 +40,7 @@
 //!    [`TOKEN_HELPERS`] whose own body names it. A positive-only row must say
 //!    why.
 //! 7. [`no_row_rests_only_on_tests_that_skip_without_the_test_suite`] computes,
-//!    from `src/`, every fn that can skip when the `test-suite` submodule is
+//!    from the same source, every fn that can skip when the `test-suite` submodule is
 //!    absent (see [`skip_reaching`]) and FAILS on a `Covered` or `Partial` row
 //!    whose every citation is one of them. There is no escape hatch; CI's
 //!    `BTCR2_REQUIRE_TEST_SUITE` does not change the result.
@@ -48,9 +48,9 @@
 //! Hermeticity: the snapshot is VENDORED at
 //! `specs-snapshot/method-spec-index.md` inside the crate and embedded with
 //! `include_str!`, so guards 1, 2 and 4 need no I/O and no parent repository.
-//! Guards 3, 6 and 7 read the crate's own `src/` at run time, which is present
-//! wherever these tests run, a standalone checkout and the packaged crate
-//! included. Guard 5
+//! Guards 3, 6 and 7 read the crate's own `src/`, and `tests/vectors/` when it
+//! exists, at run time; both are present wherever these tests run, a
+//! standalone checkout and the packaged crate included. Guard 5
 //! is the only reader of the parent's `../specs/INDEX.md`, and it does so with a
 //! runtime `std::fs` probe that skips (loudly) when the path does not exist —
 //! `cargo package` and a standalone checkout of this crate stay green.
@@ -114,7 +114,9 @@ fn strip_braced_cites(s: &str) -> String {
                 break;
             }
         }
-        let ch = s[i..].chars().next().unwrap();
+        let Some(ch) = s[i..].chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -778,8 +780,8 @@ const CURATED: &[ConformanceRow] = &[
                 "smt::tests::the_spec_example_proof_without_nonce_or_update_id_verifies",
                 "smt::tests::a_verified_proof_announces_its_decoded_update_id_or_none",
                 "smt::tests::a_proof_built_over_the_nonce_text_bytes_fails_verification",
-                "resolver::tests::an_smt_proof_with_an_update_id_announces_the_decoded_update_id",
-                "resolver::tests::op_vectors_resolve_matches_output",
+                "resolver::tests::smt_proofs::an_smt_proof_with_an_update_id_announces_the_decoded_update_id",
+                "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
@@ -813,8 +815,8 @@ const CURATED: &[ConformanceRow] = &[
                 "smt::tests::a_hashes_entry_that_is_not_32_bytes_fails_verification",
                 "smt::tests::hashes_entries_and_collapsed_bits_not_numbering_256_fail_verification",
                 "smt::tests::an_uncollapsed_cached_zero_fails_verification",
-                "resolver::tests::an_smt_proof_that_does_not_verify_is_invalid_signal_data",
-                "resolver::tests::op_vectors_resolve_matches_output",
+                "resolver::tests::smt_proofs::an_smt_proof_that_does_not_verify_is_invalid_signal_data",
+                "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
                 errors: &[
@@ -846,7 +848,7 @@ const CURATED: &[ConformanceRow] = &[
                     (
                         "ErrorCode::InvalidSignalData",
                         &[
-                            "resolver::tests::an_smt_proof_that_does_not_verify_is_invalid_signal_data",
+                            "resolver::tests::smt_proofs::an_smt_proof_that_does_not_verify_is_invalid_signal_data",
                         ],
                     ),
                 ],
@@ -874,7 +876,7 @@ const CURATED: &[ConformanceRow] = &[
                 "smt::tests::the_spec_example_trees_rebuild_to_their_proof_ids",
                 "smt::tests::the_spec_example_proofs_parse_to_their_decoded_bytes",
                 "smt::tests::a_proof_built_over_the_nonce_text_bytes_fails_verification",
-                "resolver::tests::op_vectors_resolve_matches_output",
+                "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
@@ -916,25 +918,25 @@ const CURATED: &[ConformanceRow] = &[
         // and a signal without its update is MISSING_UPDATE_DATA.
         status: Status::Covered {
             tests: &[
-                "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-                "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
-                "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
-                "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+                "resolver::tests::versions::unknown_signal_hash_raises_missing_update_data",
+                "resolver::tests::rotation::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+                "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+                "resolver::tests::beacon_scan::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
             ],
             rejection: Rejection::Rejects {
                 errors: &[
                     (
                         "https://btcr2.dev/ns#LATE_PUBLISHING",
                         &[
-                            "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+                            "resolver::tests::rotation::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
                         ],
                     ),
                     (
                         "ErrorCode::MissingUpdateData",
                         &[
-                            "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-                            "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
-                            "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+                            "resolver::tests::versions::unknown_signal_hash_raises_missing_update_data",
+                            "resolver::tests::beacon_scan::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+                            "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
                         ],
                     ),
                 ],
@@ -948,17 +950,17 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "invalidation attacks are where adversaries are able to publish [beacon signals][",
         status: Status::Covered {
             tests: &[
-                "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-                "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
-                "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+                "resolver::tests::versions::unknown_signal_hash_raises_missing_update_data",
+                "resolver::tests::beacon_scan::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+                "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::MissingUpdateData",
                     &[
-                        "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-                        "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
-                        "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+                        "resolver::tests::versions::unknown_signal_hash_raises_missing_update_data",
+                        "resolver::tests::beacon_scan::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+                        "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
                     ],
                 )],
             },
@@ -1041,18 +1043,18 @@ const CURATED: &[ConformanceRow] = &[
         // beacon was introduced is still applied once its turn comes.
         status: Status::Covered {
             tests: &[
-                "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
-                "resolver::tests::a_conflicting_announcement_below_the_current_height_is_not_found",
-                "resolver::tests::find_next_signals_skips_transactions_below_the_current_block_height",
-                "resolver::tests::a_third_party_payment_with_an_unknown_signal_is_not_a_beacon_signal",
-                "resolver::tests::a_third_party_copy_of_a_known_announcement_does_not_set_confirmations",
-                "resolver::tests::a_signal_spending_from_another_beacon_is_not_a_signal_of_this_one",
-                "resolver::tests::a_coinbase_input_does_not_make_a_beacon_signal",
-                "resolver::tests::a_signal_whose_beacon_prevout_was_left_out_is_a_driver_error",
-                "resolver::tests::a_left_out_prevout_beside_a_beacon_prevout_does_not_hide_the_signal",
-                "resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order",
-                "resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
-                "resolver::tests::a_parked_update_below_the_introducing_height_still_applies",
+                "resolver::tests::rotation::a_later_update_at_the_introducing_height_is_found_and_applied",
+                "resolver::tests::rotation::a_conflicting_announcement_below_the_current_height_is_not_found",
+                "resolver::tests::rotation::find_next_signals_skips_transactions_below_the_current_block_height",
+                "resolver::tests::signals::a_third_party_payment_with_an_unknown_signal_is_not_a_beacon_signal",
+                "resolver::tests::signals::a_third_party_copy_of_a_known_announcement_does_not_set_confirmations",
+                "resolver::tests::signals::a_signal_spending_from_another_beacon_is_not_a_signal_of_this_one",
+                "resolver::tests::signals::a_coinbase_input_does_not_make_a_beacon_signal",
+                "resolver::tests::signals::a_signal_whose_beacon_prevout_was_left_out_is_a_driver_error",
+                "resolver::tests::signals::a_left_out_prevout_beside_a_beacon_prevout_does_not_hide_the_signal",
+                "resolver::tests::removed_beacons::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order",
+                "resolver::tests::signals::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
+                "resolver::tests::rotation::a_parked_update_below_the_introducing_height_still_applies",
             ],
             rejection: Rejection::NotARejection,
         },
@@ -1067,10 +1069,10 @@ const CURATED: &[ConformanceRow] = &[
         // removed one is not, and with two beacons in service both are scanned.
         status: Status::Covered {
             tests: &[
-                "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
-                "resolver::tests::a_signal_from_a_removed_beacon_is_ignored",
-                "resolver::tests::a_parked_update_below_the_introducing_height_still_applies",
-                "resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order",
+                "resolver::tests::rotation::a_later_update_at_the_introducing_height_is_found_and_applied",
+                "resolver::tests::removed_beacons::a_signal_from_a_removed_beacon_is_ignored",
+                "resolver::tests::rotation::a_parked_update_below_the_introducing_height_still_applies",
+                "resolver::tests::removed_beacons::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order",
             ],
             rejection: Rejection::NotARejection,
         },
@@ -1096,15 +1098,15 @@ const CURATED: &[ConformanceRow] = &[
         // one or an SMT Beacon is refused.
         status: Status::Covered {
             tests: &[
-                "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
-                "resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
-                "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
-                "resolver::tests::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content",
-                "resolver::tests::a_cas_announcement_with_no_entry_for_the_did_announces_no_update",
-                "resolver::tests::an_smt_beacon_is_requested_like_a_singleton_beacon",
-                "resolver::tests::an_smt_signal_whose_proof_and_update_are_in_the_sidecar_resolves_without_content",
-                "resolver::tests::an_smt_beacon_an_update_adds_is_scanned_and_its_signal_applies",
-                "resolver::tests::op_vectors_resolve_matches_output",
+                "resolver::tests::rotation::a_later_update_at_the_introducing_height_is_found_and_applied",
+                "resolver::tests::signals::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
+                "resolver::tests::signals::pending_announcement_resolves_to_the_confirmed_version",
+                "resolver::tests::cas_announcements::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content",
+                "resolver::tests::cas_announcements::a_cas_announcement_with_no_entry_for_the_did_announces_no_update",
+                "resolver::tests::beacon_requests::an_smt_beacon_is_requested_like_a_singleton_beacon",
+                "resolver::tests::smt_walk::an_smt_signal_whose_proof_and_update_are_in_the_sidecar_resolves_without_content",
+                "resolver::tests::smt_walk::an_smt_beacon_an_update_adds_is_scanned_and_its_signal_applies",
+                "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::NotARejection,
         },
@@ -1154,7 +1156,7 @@ const CURATED: &[ConformanceRow] = &[
                 "update::tests::unsigned_update_hashes_are_base64url_no_pad",
                 "identifier::sha256_hash_serde_tests::sha256_hash_round_trips_as_base64url_no_pad",
                 "identifier::sha256_hash_serde_tests::sha256_hash_serializes_with_the_url_safe_alphabet",
-                "document::tests::golden_signed_update_bytes",
+                "document::tests::update_format::golden_signed_update_bytes",
             ],
             rejection: Rejection::NotARejection,
         },
@@ -1168,43 +1170,43 @@ const CURATED: &[ConformanceRow] = &[
         // context first, later entries strings or embedded context maps.
         status: Status::Covered {
             tests: &[
-                "document::tests::missing_or_null_context_is_rejected",
-                "document::tests::missing_top_level_id_is_rejected",
-                "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
-                "document::tests::a_context_whose_first_entry_is_not_did_core_is_rejected",
-                "document::tests::a_context_without_the_btcr2_url_is_rejected",
-                "document::tests::a_context_entry_that_is_neither_a_string_nor_an_object_is_rejected",
-                "document::tests::an_update_removing_the_btcr2_context_is_invalid_did_update",
+                "document::tests::parsing::missing_or_null_context_is_rejected",
+                "document::tests::parsing::missing_top_level_id_is_rejected",
+                "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+                "document::tests::parsing::a_context_whose_first_entry_is_not_did_core_is_rejected",
+                "document::tests::parsing::a_context_without_the_btcr2_url_is_rejected",
+                "document::tests::parsing::a_context_entry_that_is_neither_a_string_nor_an_object_is_rejected",
+                "document::tests::parsing::an_update_removing_the_btcr2_context_is_invalid_did_update",
             ],
             rejection: Rejection::Rejects {
                 errors: &[
                     (
                         "JsonMissingKey",
                         &[
-                            "document::tests::missing_or_null_context_is_rejected",
-                            "document::tests::missing_top_level_id_is_rejected",
+                            "document::tests::parsing::missing_or_null_context_is_rejected",
+                            "document::tests::parsing::missing_top_level_id_is_rejected",
                         ],
                     ),
                     (
                         "ContextFirstEntry",
                         &[
-                            "document::tests::a_context_whose_first_entry_is_not_did_core_is_rejected",
+                            "document::tests::parsing::a_context_whose_first_entry_is_not_did_core_is_rejected",
                         ],
                     ),
                     (
                         "ContextMissingBtcr2",
-                        &["document::tests::a_context_without_the_btcr2_url_is_rejected"],
+                        &["document::tests::parsing::a_context_without_the_btcr2_url_is_rejected"],
                     ),
                     (
                         "ContextEntryType",
                         &[
-                            "document::tests::a_context_entry_that_is_neither_a_string_nor_an_object_is_rejected",
+                            "document::tests::parsing::a_context_entry_that_is_neither_a_string_nor_an_object_is_rejected",
                         ],
                     ),
                     (
                         "ErrorCode::InvalidDidUpdate",
                         &[
-                            "document::tests::an_update_removing_the_btcr2_context_is_invalid_did_update",
+                            "document::tests::parsing::an_update_removing_the_btcr2_context_is_invalid_did_update",
                         ],
                     ),
                 ],
@@ -1217,7 +1219,9 @@ const CURATED: &[ConformanceRow] = &[
         keyword: "MUST",
         prefix: "verification method references in this document may be relative did urls. did co",
         status: Status::Covered {
-            tests: &["document::tests::apply_update_resolves_relative_did_url"],
+            tests: &[
+                "document::tests::verification_methods::apply_update_resolves_relative_did_url",
+            ],
             rejection: Rejection::NotARejection,
         },
     },
@@ -1232,8 +1236,8 @@ const CURATED: &[ConformanceRow] = &[
         // RFC 8785 vectors pin the canonicalization itself.
         status: Status::Covered {
             tests: &[
-                "document::tests::golden_cross_implementation_signed_update_bytes",
-                "document::tests::target_hash_is_the_jcs_hash_of_a_document_with_a_float_and_a_non_bmp_key",
+                "document::tests::update_format::golden_cross_implementation_signed_update_bytes",
+                "document::tests::update_format::target_hash_is_the_jcs_hash_of_a_document_with_a_float_and_a_non_bmp_key",
                 "jcs::tests::rfc8785_vectors_canonicalize_byte_exactly",
             ],
             rejection: Rejection::NotARejection,
@@ -1246,13 +1250,13 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "- `@context`: a context array. it must contain exactly the following context url",
         status: Status::Covered {
             tests: &[
-                "document::tests::apply_update_rejects_unpinned_context",
+                "document::tests::update_proofs::apply_update_rejects_unpinned_context",
                 "update::tests::unsigned_update_has_four_contexts",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
-                    &["document::tests::apply_update_rejects_unpinned_context"],
+                    &["document::tests::update_proofs::apply_update_rejects_unpinned_context"],
                 )],
             },
         },
@@ -1267,13 +1271,13 @@ const CURATED: &[ConformanceRow] = &[
         // string `type` or `controller`.
         status: Status::Covered {
             tests: &[
-                "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
+                "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
                     &[
-                        "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
+                        "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
                     ],
                 )],
             },
@@ -1290,15 +1294,15 @@ const CURATED: &[ConformanceRow] = &[
         // compare.
         status: Status::Covered {
             tests: &[
-                "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
-                "resolver::tests::version_time_after_a_skipped_version_is_late_publishing",
+                "resolver::tests::rotation::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+                "resolver::tests::versions::version_time_after_a_skipped_version_is_late_publishing",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "https://btcr2.dev/ns#LATE_PUBLISHING",
                     &[
-                        "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
-                        "resolver::tests::version_time_after_a_skipped_version_is_late_publishing",
+                        "resolver::tests::rotation::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+                        "resolver::tests::versions::version_time_after_a_skipped_version_is_late_publishing",
                     ],
                 )],
             },
@@ -1310,11 +1314,11 @@ const CURATED: &[ConformanceRow] = &[
         keyword: "MUST",
         prefix: "- `sourcehash`: sha-256 hash of the did document that the patch must be applied",
         status: Status::Covered {
-            tests: &["resolver::tests::source_hash_mismatch_raises_invalid_did_update"],
+            tests: &["resolver::tests::versions::source_hash_mismatch_raises_invalid_did_update"],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
-                    &["resolver::tests::source_hash_mismatch_raises_invalid_did_update"],
+                    &["resolver::tests::versions::source_hash_mismatch_raises_invalid_did_update"],
                 )],
             },
         },
@@ -1328,14 +1332,14 @@ const CURATED: &[ConformanceRow] = &[
         // refuses an update whose patched document does not hash to it.
         status: Status::Covered {
             tests: &[
-                "document::tests::construct_signed_update_round_trips",
-                "document::tests::apply_update_failure_after_patch_leaves_document_unchanged",
+                "document::tests::signed_updates::construct_signed_update_round_trips",
+                "document::tests::update_proofs::apply_update_failure_after_patch_leaves_document_unchanged",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
                     &[
-                        "document::tests::apply_update_failure_after_patch_leaves_document_unchanged",
+                        "document::tests::update_proofs::apply_update_failure_after_patch_leaves_document_unchanged",
                     ],
                 )],
             },
@@ -1348,8 +1352,8 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "the following properties must be included in the data integrity config:",
         status: Status::Partial {
             tests: &[
-                "document::tests::data_integrity_config_shape",
-                "document::tests::data_integrity_config_is_the_full_literal",
+                "document::tests::update_format::data_integrity_config_shape",
+                "document::tests::update_format::data_integrity_config_is_the_full_literal",
             ],
             missing: "`invocationTarget`, the DID: `construct_signed_update` writes the other seven \
                  members and not this one (did-btcr2#379; the Gap row \
@@ -1363,11 +1367,13 @@ const CURATED: &[ConformanceRow] = &[
         keyword: "MUST",
         prefix: "- `@context`: a context array. it must contain the same context urls, in the sam",
         status: Status::Covered {
-            tests: &["document::tests::apply_update_rejects_proof_context_mismatch"],
+            tests: &["document::tests::update_proofs::apply_update_rejects_proof_context_mismatch"],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
-                    &["document::tests::apply_update_rejects_proof_context_mismatch"],
+                    &[
+                        "document::tests::update_proofs::apply_update_rejects_proof_context_mismatch",
+                    ],
                 )],
             },
         },
@@ -1379,13 +1385,15 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "string must be set to `\"write\"`.",
         status: Status::Covered {
             tests: &[
-                "document::tests::data_integrity_config_shape",
-                "document::tests::apply_update_rejects_non_write_capability_action",
+                "document::tests::update_format::data_integrity_config_shape",
+                "document::tests::update_proofs::apply_update_rejects_non_write_capability_action",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
-                    &["document::tests::apply_update_rejects_non_write_capability_action"],
+                    &[
+                        "document::tests::update_proofs::apply_update_rejects_non_write_capability_action",
+                    ],
                 )],
             },
         },
@@ -1400,18 +1408,18 @@ const CURATED: &[ConformanceRow] = &[
         // proof that does not verify.
         status: Status::Covered {
             tests: &[
-                "document::tests::construct_signed_update_round_trips",
-                "document::tests::apply_update_rejects_non_capability_invocation_proof_purpose",
-                "document::tests::apply_update_rejects_foreign_root_capability",
-                "document::tests::apply_update_bad_proof_surfaces_invalid_did_update",
+                "document::tests::signed_updates::construct_signed_update_round_trips",
+                "document::tests::update_proofs::apply_update_rejects_non_capability_invocation_proof_purpose",
+                "document::tests::update_proofs::apply_update_rejects_foreign_root_capability",
+                "document::tests::update_proofs::apply_update_bad_proof_surfaces_invalid_did_update",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
                     &[
-                        "document::tests::apply_update_rejects_non_capability_invocation_proof_purpose",
-                        "document::tests::apply_update_rejects_foreign_root_capability",
-                        "document::tests::apply_update_bad_proof_surfaces_invalid_did_update",
+                        "document::tests::update_proofs::apply_update_rejects_non_capability_invocation_proof_purpose",
+                        "document::tests::update_proofs::apply_update_rejects_foreign_root_capability",
+                        "document::tests::update_proofs::apply_update_bad_proof_surfaces_invalid_did_update",
                     ],
                 )],
             },
@@ -1427,7 +1435,7 @@ const CURATED: &[ConformanceRow] = &[
         // the signing key, so a signature over other bytes is caught.
         status: Status::Covered {
             tests: &[
-                "document::tests::proof_value_is_base58btc_64_bytes",
+                "document::tests::update_format::proof_value_is_base58btc_64_bytes",
                 "cryptosuite::tests::verify_proof_round_trips_locally_signed",
                 "cryptosuite::tests::test_bip340_sign_verify_round_trip",
             ],
@@ -1452,17 +1460,17 @@ const CURATED: &[ConformanceRow] = &[
         // (dcdpr/did-btcr2#410), not refused.
         status: Status::Covered {
             tests: &[
-                "resolver::tests::an_smt_root_with_no_proof_is_missing_update_data",
-                "resolver::tests::a_proof_whose_id_is_not_32_bytes_never_matches_a_root",
-                "resolver::tests::an_smt_signal_with_no_proof_in_the_sidecar_is_missing_update_data_without_a_content_round",
-                "resolver::tests::op_vectors_resolve_matches_output",
+                "resolver::tests::smt_proofs::an_smt_root_with_no_proof_is_missing_update_data",
+                "resolver::tests::smt_proofs::a_proof_whose_id_is_not_32_bytes_never_matches_a_root",
+                "resolver::tests::smt_walk::an_smt_signal_with_no_proof_in_the_sidecar_is_missing_update_data_without_a_content_round",
+                "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::MissingUpdateData",
                     &[
-                        "resolver::tests::an_smt_root_with_no_proof_is_missing_update_data",
-                        "resolver::tests::an_smt_signal_with_no_proof_in_the_sidecar_is_missing_update_data_without_a_content_round",
+                        "resolver::tests::smt_proofs::an_smt_root_with_no_proof_is_missing_update_data",
+                        "resolver::tests::smt_walk::an_smt_signal_with_no_proof_in_the_sidecar_is_missing_update_data_without_a_content_round",
                     ],
                 )],
             },
@@ -1486,8 +1494,8 @@ const CURATED: &[ConformanceRow] = &[
         status: Status::Covered {
             tests: &[
                 "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-                "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
-                "resolver::tests::op_vectors_resolve_matches_output",
+                "resolver::tests::smt_proofs::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
+                "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
                 errors: &[
@@ -1502,7 +1510,7 @@ const CURATED: &[ConformanceRow] = &[
                     (
                         "ErrorCode::InvalidSignalData",
                         &[
-                            "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
+                            "resolver::tests::smt_proofs::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
                         ],
                     ),
                 ],
@@ -1522,8 +1530,8 @@ const CURATED: &[ConformanceRow] = &[
         status: Status::Covered {
             tests: &[
                 "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-                "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
-                "resolver::tests::op_vectors_resolve_matches_output",
+                "resolver::tests::smt_proofs::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
+                "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
                 errors: &[
@@ -1534,7 +1542,7 @@ const CURATED: &[ConformanceRow] = &[
                     (
                         "ErrorCode::InvalidSignalData",
                         &[
-                            "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
+                            "resolver::tests::smt_proofs::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
                         ],
                     ),
                 ],
@@ -1564,8 +1572,8 @@ const CURATED: &[ConformanceRow] = &[
                 "smt::tests::an_uncollapsed_cached_zero_fails_verification",
                 "smt::tests::bit_at_counts_from_the_most_significant_bit_of_the_first_byte",
                 "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-                "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
-                "resolver::tests::op_vectors_resolve_matches_output",
+                "resolver::tests::smt_proofs::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
+                "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
                 errors: &[
@@ -1590,7 +1598,7 @@ const CURATED: &[ConformanceRow] = &[
                     (
                         "ErrorCode::InvalidSignalData",
                         &[
-                            "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
+                            "resolver::tests::smt_proofs::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
                         ],
                     ),
                 ],
@@ -1612,9 +1620,9 @@ const CURATED: &[ConformanceRow] = &[
         status: Status::Covered {
             tests: &[
                 "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
-                "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
+                "resolver::tests::smt_proofs::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
                 "smt::tests::an_uncollapsed_cached_zero_fails_verification",
-                "resolver::tests::op_vectors_resolve_matches_output",
+                "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
                 errors: &[
@@ -1629,7 +1637,7 @@ const CURATED: &[ConformanceRow] = &[
                     (
                         "ErrorCode::InvalidSignalData",
                         &[
-                            "resolver::tests::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
+                            "resolver::tests::smt_proofs::a_malformed_smt_proof_is_invalid_signal_data_when_signalled",
                         ],
                     ),
                 ],
@@ -1710,16 +1718,16 @@ const CURATED: &[ConformanceRow] = &[
         // are refused as INVALID_OPTIONS.
         status: Status::Covered {
             tests: &[
-                "document::tests::sidecar_data_is_an_object_not_an_array",
-                "document::tests::a_null_sidecar_member_is_invalid_options",
-                "document::tests::a_sidecar_array_member_must_be_an_array",
+                "document::tests::sidecar::sidecar_data_is_an_object_not_an_array",
+                "document::tests::sidecar::a_null_sidecar_member_is_invalid_options",
+                "document::tests::sidecar::a_sidecar_array_member_must_be_an_array",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidOptions",
                     &[
-                        "document::tests::a_null_sidecar_member_is_invalid_options",
-                        "document::tests::a_sidecar_array_member_must_be_an_array",
+                        "document::tests::sidecar::a_null_sidecar_member_is_invalid_options",
+                        "document::tests::sidecar::a_sidecar_array_member_must_be_an_array",
                     ],
                 )],
             },
@@ -1731,7 +1739,9 @@ const CURATED: &[ConformanceRow] = &[
         keyword: "MUST",
         prefix: "a **did:btcr2** resolver returning a bare did document must use the media type `",
         status: Status::Covered {
-            tests: &["resolver::tests::content_type_is_application_did_whatever_accept_holds"],
+            tests: &[
+                "resolver::tests::options::content_type_is_application_did_whatever_accept_holds",
+            ],
             rejection: Rejection::NotARejection,
         },
     },
@@ -1752,16 +1762,16 @@ const CURATED: &[ConformanceRow] = &[
         // entry for the DID is ignored.
         status: Status::Covered {
             tests: &[
-                "resolver::tests::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content",
-                "resolver::tests::an_announcement_and_its_update_only_in_content_take_two_content_rounds",
-                "resolver::tests::an_announcement_entry_is_compared_with_the_update_json_document_hash",
-                "resolver::tests::op_vectors_resolve_matches_output",
+                "resolver::tests::cas_announcements::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content",
+                "resolver::tests::cas_announcements::an_announcement_and_its_update_only_in_content_take_two_content_rounds",
+                "resolver::tests::cas_announcements::an_announcement_entry_is_compared_with_the_update_json_document_hash",
+                "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
                     &[
-                        "resolver::tests::an_announcement_entry_is_compared_with_the_update_json_document_hash",
+                        "resolver::tests::cas_announcements::an_announcement_entry_is_compared_with_the_update_json_document_hash",
                     ],
                 )],
             },
@@ -1802,7 +1812,7 @@ const CURATED: &[ConformanceRow] = &[
         status: Status::Covered {
             tests: &[
                 "zcap::tests::derive_root_capability_of_a_known_did_is_the_known_urn",
-                "document::tests::golden_signed_update_bytes",
+                "document::tests::update_format::golden_signed_update_bytes",
             ],
             rejection: Rejection::NotARejection,
         },
@@ -1905,10 +1915,10 @@ const CURATED: &[ConformanceRow] = &[
         // vectors derive their expected DIDs from their keys.
         status: Status::Covered {
             tests: &[
-                "document::tests::deterministically_generate",
+                "document::tests::genesis::deterministically_generate",
                 "identifier::tests::test_encode_decode_key_based",
                 "identifier::pinned_key_based_spec_example_tests::key_based_spec_example_encodes_from_the_generator_point",
-                "resolver::tests::op_vectors_create_derives_expected_did",
+                "resolver::tests::vectors::derivation::op_vectors_create_derives_expected_did",
             ],
             rejection: Rejection::NotARejection,
         },
@@ -1919,7 +1929,7 @@ const CURATED: &[ConformanceRow] = &[
         keyword: "MUST",
         prefix: "a [genesis document] can be used as the [genesis bytes], but must be hashed",
         status: Status::Covered {
-            tests: &["document::tests::test_from_external_intermediate"],
+            tests: &["document::tests::parsing::test_from_external_intermediate"],
             rejection: Rejection::NotARejection,
         },
     },
@@ -1936,11 +1946,11 @@ const CURATED: &[ConformanceRow] = &[
         // still reports a conflicting duplicate of the deactivating update.
         status: Status::Covered {
             tests: &[
-                "document::tests::deactivate_update_round_trip",
-                "resolver::tests::a_deactivated_genesis_document_stops_before_applying_any_update",
-                "resolver::tests::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
-                "resolver::tests::a_matching_duplicate_of_the_deactivating_update_resolves_deactivated",
-                "resolver::tests::an_update_after_deactivation_is_never_applied_or_judged",
+                "document::tests::signed_updates::deactivate_update_round_trip",
+                "resolver::tests::beacon_scan::a_deactivated_genesis_document_stops_before_applying_any_update",
+                "resolver::tests::deactivation::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
+                "resolver::tests::deactivation::a_matching_duplicate_of_the_deactivating_update_resolves_deactivated",
+                "resolver::tests::deactivation::an_update_after_deactivation_is_never_applied_or_judged",
             ],
             rejection: Rejection::NotARejection,
         },
@@ -1965,9 +1975,9 @@ const CURATED: &[ConformanceRow] = &[
         // preconditions of this implementation, not steps of the
         // specification; a sidecar genesis document is still judged first.
         // Ordering tests:
-        // `document::tests::a_pending_genesis_without_a_chain_tip_is_invalid_options`,
-        // `document::tests::a_pending_genesis_without_an_esplora_url_is_invalid_options`,
-        // `document::tests::a_sidecar_genesis_is_judged_before_the_options`.
+        // `document::tests::supplied_genesis::a_pending_genesis_without_a_chain_tip_is_invalid_options`,
+        // `document::tests::supplied_genesis::a_pending_genesis_without_an_esplora_url_is_invalid_options`,
+        // `document::tests::supplied_genesis::a_sidecar_genesis_is_judged_before_the_options`.
         status: Status::Covered {
             tests: &[
                 "error::tests::suite_inputs_split_into_invalid_did_and_method_not_supported",
@@ -1975,9 +1985,9 @@ const CURATED: &[ConformanceRow] = &[
                 "identifier::tests::test_invalid_prefix",
                 "identifier::tests::did_syntax_rows_follow_the_did_core_abnf",
                 "identifier::tests::unsupported_method_is_reported_by_name",
-                "resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash",
-                "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
-                "document::tests::resolve_external_rejects_a_genesis_document_the_did_did_not_commit_to",
+                "resolver::tests::options::sidecar_lookup_table_keyed_by_jcs_hash",
+                "resolver::tests::signals::pending_announcement_resolves_to_the_confirmed_version",
+                "document::tests::genesis::resolve_external_rejects_a_genesis_document_the_did_did_not_commit_to",
             ],
             rejection: Rejection::Rejects {
                 errors: &[
@@ -2053,12 +2063,12 @@ const CURATED: &[ConformanceRow] = &[
         // the SMT test vectors and the unit tests show the ignore.
         status: Status::Covered {
             tests: &[
-                "document::tests::a_proof_whose_id_has_non_zero_pad_bits_is_ignored_and_kept",
+                "document::tests::sidecar::a_proof_whose_id_has_non_zero_pad_bits_is_ignored_and_kept",
                 "smt::tests::a_pad_bit_id_is_reported_whatever_the_other_members_hold",
-                "resolver::tests::an_smt_proof_whose_id_does_not_decode_is_ignored",
-                "resolver::tests::an_smt_root_whose_proofs_were_ignored_counts_them",
-                "resolver::tests::an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof",
-                "resolver::tests::op_vectors_resolve_matches_output",
+                "resolver::tests::smt_proofs::an_smt_proof_whose_id_does_not_decode_is_ignored",
+                "resolver::tests::smt_proofs::an_smt_root_whose_proofs_were_ignored_counts_them",
+                "resolver::tests::smt_walk::an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof",
+                "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::NotARejection,
         },
@@ -2083,23 +2093,23 @@ const CURATED: &[ConformanceRow] = &[
         // the sidecar's initial-document shortcut.
         status: Status::Covered {
             tests: &[
-                "document::tests::test_from_external_intermediate",
-                "document::tests::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one",
-                "document::tests::a_genesis_number_is_resolved_in_its_rfc_8785_spelling",
-                "document::tests::a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content",
-                "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
-                "document::tests::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
-                "document::tests::an_escaped_placeholder_key_that_collides_with_the_did_is_refused",
-                "document::tests::sidecar_initial_validation_refuses_an_initial_document_whose_id_is_another_did",
+                "document::tests::parsing::test_from_external_intermediate",
+                "document::tests::genesis::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one",
+                "document::tests::supplied_genesis::a_genesis_number_is_resolved_in_its_rfc_8785_spelling",
+                "document::tests::supplied_genesis::a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content",
+                "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+                "document::tests::genesis::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
+                "document::tests::genesis::an_escaped_placeholder_key_that_collides_with_the_did_is_refused",
+                "document::tests::genesis::sidecar_initial_validation_refuses_an_initial_document_whose_id_is_another_did",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidDocument",
                     &[
-                        "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
-                        "document::tests::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
-                        "document::tests::an_escaped_placeholder_key_that_collides_with_the_did_is_refused",
-                        "document::tests::sidecar_initial_validation_refuses_an_initial_document_whose_id_is_another_did",
+                        "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+                        "document::tests::genesis::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
+                        "document::tests::genesis::an_escaped_placeholder_key_that_collides_with_the_did_is_refused",
+                        "document::tests::genesis::sidecar_initial_validation_refuses_an_initial_document_whose_id_is_another_did",
                     ],
                 )],
             },
@@ -2116,8 +2126,8 @@ const CURATED: &[ConformanceRow] = &[
         // accessors.
         status: Status::Covered {
             tests: &[
-                "document::tests::beacons_accessor",
-                "document::tests::the_spec_example_key_based_did_renders_the_spec_initial_document",
+                "document::tests::beacons::beacons_accessor",
+                "document::tests::beacons::the_spec_example_key_based_did_renders_the_spec_initial_document",
             ],
             rejection: Rejection::NotARejection,
         },
@@ -2128,7 +2138,7 @@ const CURATED: &[ConformanceRow] = &[
         keyword: "MUST",
         prefix: "parse the rendered template as json to form `current_document`. the resulting [d",
         status: Status::Covered {
-            tests: &["document::tests::deterministically_generate"],
+            tests: &["document::tests::genesis::deterministically_generate"],
             rejection: Rejection::NotARejection,
         },
     },
@@ -2144,12 +2154,12 @@ const CURATED: &[ConformanceRow] = &[
         // `minConf: 1` while the same transaction confirmed at the tip is.
         status: Status::Covered {
             tests: &[
-                "resolver::tests::signal_below_min_conf_is_skipped_and_at_min_conf_applies",
-                "resolver::tests::min_conf_one_applies_a_one_confirmation_signal",
-                "resolver::tests::unconfirmed_needed_signal_is_skipped",
-                "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
-                "resolver::tests::a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one",
-                "resolver::tests::an_unconfirmed_signal_at_the_tip_is_not_processed_at_min_conf_one",
+                "resolver::tests::confirmations::signal_below_min_conf_is_skipped_and_at_min_conf_applies",
+                "resolver::tests::confirmations::min_conf_one_applies_a_one_confirmation_signal",
+                "resolver::tests::signals::unconfirmed_needed_signal_is_skipped",
+                "resolver::tests::signals::pending_announcement_resolves_to_the_confirmed_version",
+                "resolver::tests::options::a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one",
+                "resolver::tests::confirmations::an_unconfirmed_signal_at_the_tip_is_not_processed_at_min_conf_one",
             ],
             rejection: Rejection::NotARejection,
         },
@@ -2180,27 +2190,27 @@ const CURATED: &[ConformanceRow] = &[
         // 11a and 11b through that comparison.
         status: Status::Covered {
             tests: &[
-                "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
-                "resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash",
-                "resolver::tests::an_answered_update_not_in_jcs_form_is_invalid_did_update",
-                "resolver::tests::an_answered_smt_named_update_not_in_jcs_form_is_invalid_did_update",
-                "resolver::tests::an_smt_signal_whose_update_is_only_in_content_takes_one_content_round",
-                "resolver::tests::an_smt_signal_whose_proof_and_update_are_in_the_sidecar_resolves_without_content",
-                "resolver::tests::op_vectors_resolve_matches_output",
+                "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+                "resolver::tests::options::sidecar_lookup_table_keyed_by_jcs_hash",
+                "resolver::tests::update_content::an_answered_update_not_in_jcs_form_is_invalid_did_update",
+                "resolver::tests::smt_walk::an_answered_smt_named_update_not_in_jcs_form_is_invalid_did_update",
+                "resolver::tests::smt_walk::an_smt_signal_whose_update_is_only_in_content_takes_one_content_round",
+                "resolver::tests::smt_walk::an_smt_signal_whose_proof_and_update_are_in_the_sidecar_resolves_without_content",
+                "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
                 errors: &[
                     (
                         "ErrorCode::MissingUpdateData",
                         &[
-                            "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+                            "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
                         ],
                     ),
                     (
                         "ErrorCode::InvalidDidUpdate",
                         &[
-                            "resolver::tests::an_answered_update_not_in_jcs_form_is_invalid_did_update",
-                            "resolver::tests::an_answered_smt_named_update_not_in_jcs_form_is_invalid_did_update",
+                            "resolver::tests::update_content::an_answered_update_not_in_jcs_form_is_invalid_did_update",
+                            "resolver::tests::smt_walk::an_answered_smt_named_update_not_in_jcs_form_is_invalid_did_update",
                         ],
                     ),
                 ],
@@ -2217,15 +2227,15 @@ const CURATED: &[ConformanceRow] = &[
         // type.
         status: Status::Covered {
             tests: &[
-                "resolver::tests::version_time_after_a_skipped_version_is_late_publishing",
-                "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+                "resolver::tests::versions::version_time_after_a_skipped_version_is_late_publishing",
+                "resolver::tests::rotation::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "https://btcr2.dev/ns#LATE_PUBLISHING",
                     &[
-                        "resolver::tests::version_time_after_a_skipped_version_is_late_publishing",
-                        "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+                        "resolver::tests::versions::version_time_after_a_skipped_version_is_late_publishing",
+                        "resolver::tests::rotation::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
                     ],
                 )],
             },
@@ -2238,16 +2248,16 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "the resolver must find the entry of `current_document.capabilityinvocation` that",
         status: Status::Covered {
             tests: &[
-                "document::tests::apply_update_accepts_embedded_capability_invocation",
-                "document::tests::apply_update_rejects_vm_not_in_capability_invocation",
-                "document::tests::apply_update_rejects_embedded_object_with_foreign_id",
+                "document::tests::verification_methods::apply_update_accepts_embedded_capability_invocation",
+                "document::tests::signed_updates::apply_update_rejects_vm_not_in_capability_invocation",
+                "document::tests::verification_methods::apply_update_rejects_embedded_object_with_foreign_id",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
                     &[
-                        "document::tests::apply_update_rejects_vm_not_in_capability_invocation",
-                        "document::tests::apply_update_rejects_embedded_object_with_foreign_id",
+                        "document::tests::signed_updates::apply_update_rejects_vm_not_in_capability_invocation",
+                        "document::tests::verification_methods::apply_update_rejects_embedded_object_with_foreign_id",
                     ],
                 )],
             },
@@ -2264,17 +2274,17 @@ const CURATED: &[ConformanceRow] = &[
         // conformant document.
         status: Status::Covered {
             tests: &[
-                "document::tests::construct_signed_update_rejects_failing_patch",
-                "document::tests::update_rejects_id_change",
-                "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
+                "document::tests::signed_updates::construct_signed_update_rejects_failing_patch",
+                "document::tests::signed_updates::update_rejects_id_change",
+                "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
                     &[
-                        "document::tests::construct_signed_update_rejects_failing_patch",
-                        "document::tests::update_rejects_id_change",
-                        "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
+                        "document::tests::signed_updates::construct_signed_update_rejects_failing_patch",
+                        "document::tests::signed_updates::update_rejects_id_change",
+                        "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
                     ],
                 )],
             },
@@ -2326,7 +2336,7 @@ const CURATED: &[ConformanceRow] = &[
                 "update::tests::unsigned_update_has_four_contexts",
                 "update::tests::unsigned_update_field_set",
                 "update::tests::unsigned_update_hashes_are_base64url_no_pad",
-                "resolver::tests::op_vectors_update_signs_to_expected_hashes",
+                "resolver::tests::vectors::update_rows::op_vectors_update_signs_to_expected_hashes",
             ],
             rejection: Rejection::NotARejection,
         },
@@ -2337,11 +2347,15 @@ const CURATED: &[ConformanceRow] = &[
         keyword: "MUST",
         prefix: "an [`invalid_did_update`] error must be raised if no entry of the `sourcediddocu",
         status: Status::Covered {
-            tests: &["document::tests::update_rejects_vm_not_in_capability_invocation"],
+            tests: &[
+                "document::tests::signed_updates::update_rejects_vm_not_in_capability_invocation",
+            ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
-                    &["document::tests::update_rejects_vm_not_in_capability_invocation"],
+                    &[
+                        "document::tests::signed_updates::update_rejects_vm_not_in_capability_invocation",
+                    ],
                 )],
             },
         },
@@ -2355,15 +2369,15 @@ const CURATED: &[ConformanceRow] = &[
         // no methods and beside another method that carries the same key.
         status: Status::Covered {
             tests: &[
-                "document::tests::construct_signed_update_rejects_reference_to_missing_verification_method",
-                "document::tests::apply_update_rejects_reference_to_missing_verification_method",
+                "document::tests::verification_methods::construct_signed_update_rejects_reference_to_missing_verification_method",
+                "document::tests::verification_methods::apply_update_rejects_reference_to_missing_verification_method",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
                     &[
-                        "document::tests::construct_signed_update_rejects_reference_to_missing_verification_method",
-                        "document::tests::apply_update_rejects_reference_to_missing_verification_method",
+                        "document::tests::verification_methods::construct_signed_update_rejects_reference_to_missing_verification_method",
+                        "document::tests::verification_methods::apply_update_rejects_reference_to_missing_verification_method",
                     ],
                 )],
             },
@@ -2379,23 +2393,23 @@ const CURATED: &[ConformanceRow] = &[
         // controller and its key.
         status: Status::Covered {
             tests: &[
-                "document::tests::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
-                "document::tests::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
-                "document::tests::apply_update_rejects_a_signing_method_controlled_by_another_did",
-                "document::tests::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
-                "document::tests::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
-                "document::tests::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
+                "document::tests::verification_methods::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
+                "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
+                "document::tests::verification_methods::apply_update_rejects_a_signing_method_controlled_by_another_did",
+                "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
+                "document::tests::verification_methods::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
+                "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
                     &[
-                        "document::tests::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
-                        "document::tests::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
-                        "document::tests::apply_update_rejects_a_signing_method_controlled_by_another_did",
-                        "document::tests::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
-                        "document::tests::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
-                        "document::tests::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
+                        "document::tests::verification_methods::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
+                        "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
+                        "document::tests::verification_methods::apply_update_rejects_a_signing_method_controlled_by_another_did",
+                        "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
+                        "document::tests::verification_methods::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
+                        "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
                     ],
                 )],
             },
@@ -2408,8 +2422,8 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "resulting [data integrity config (data structure)] must be conformant to verifia",
         status: Status::Partial {
             tests: &[
-                "document::tests::data_integrity_config_shape",
-                "document::tests::data_integrity_config_is_the_full_literal",
+                "document::tests::update_format::data_integrity_config_shape",
+                "document::tests::update_format::data_integrity_config_is_the_full_literal",
             ],
             missing: "`invocationTarget`, the DID (did-btcr2#379; the Gap row \
                  `data-structures.md:invocation-target-is-the-did`)",
@@ -2442,17 +2456,17 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "if some data is needed but not available, the did method must not allow did reso",
         status: Status::Covered {
             tests: &[
-                "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-                "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
-                "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+                "resolver::tests::versions::unknown_signal_hash_raises_missing_update_data",
+                "resolver::tests::beacon_scan::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+                "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::MissingUpdateData",
                     &[
-                        "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-                        "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
-                        "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+                        "resolver::tests::versions::unknown_signal_hash_raises_missing_update_data",
+                        "resolver::tests::beacon_scan::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+                        "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
                     ],
                 )],
             },
@@ -2473,18 +2487,18 @@ const CURATED: &[ConformanceRow] = &[
         status: Status::Covered {
             tests: &[
                 "update::tests::confirm_duplicate_in_range_mismatch_is_late_publishing",
-                "resolver::tests::minted_fork_raises_late_publishing",
-                "resolver::tests::a_conflicting_announcement_at_the_introducing_height_is_late_publishing",
-                "resolver::tests::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
+                "resolver::tests::minted::minted_fork_raises_late_publishing",
+                "resolver::tests::rotation::a_conflicting_announcement_at_the_introducing_height_is_late_publishing",
+                "resolver::tests::deactivation::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "https://btcr2.dev/ns#LATE_PUBLISHING",
                     &[
                         "update::tests::confirm_duplicate_in_range_mismatch_is_late_publishing",
-                        "resolver::tests::minted_fork_raises_late_publishing",
-                        "resolver::tests::a_conflicting_announcement_at_the_introducing_height_is_late_publishing",
-                        "resolver::tests::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
+                        "resolver::tests::minted::minted_fork_raises_late_publishing",
+                        "resolver::tests::rotation::a_conflicting_announcement_at_the_introducing_height_is_late_publishing",
+                        "resolver::tests::deactivation::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
                     ],
                 )],
             },
@@ -2515,10 +2529,10 @@ const CURATED: &[ConformanceRow] = &[
         // of the CAS test vectors, through the same check.
         status: Status::Covered {
             tests: &[
-                "resolver::tests::content_whose_raw_hash_differs_is_not_used",
-                "resolver::tests::cas_content_under_another_hash_is_missing_update_data",
-                "document::tests::a_supplied_genesis_whose_raw_hash_differs_is_missing_genesis_document",
-                "resolver::tests::op_vectors_resolve_matches_output",
+                "resolver::tests::update_content::content_whose_raw_hash_differs_is_not_used",
+                "resolver::tests::cas_announcements::cas_content_under_another_hash_is_missing_update_data",
+                "document::tests::supplied_genesis::a_supplied_genesis_whose_raw_hash_differs_is_missing_genesis_document",
+                "resolver::tests::vectors::resolve_rows::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::NotARejection,
         },
@@ -2540,10 +2554,10 @@ const CURATED: &[ConformanceRow] = &[
 /// golden when `BLESS=1`.
 ///
 /// INTENTIONALLY DUPLICATED from the `bless_or_assert` in
-/// `src/document.rs`: Rust test helpers cannot be shared across
-/// the unit-test / integration-test crate boundary. Both
-/// copies use runtime `std::fs` on read AND write so the path the writer wrote
-/// is the path the asserter reads (never `include_str!` for a blessed file).
+/// `src/document/tests/update_format.rs`: Rust test helpers cannot be shared
+/// across the unit-test / integration-test crate boundary. Both copies use
+/// runtime `std::fs` on read AND write so the path the writer wrote is the path
+/// the asserter reads (never `include_str!` for a blessed file).
 fn bless_or_assert(produced: &str, golden_path: &str) {
     if std::env::var("BLESS").as_deref() == Ok("1") {
         std::fs::write(golden_path, produced)
@@ -2989,10 +3003,12 @@ fn render_matrix() -> String {
          (`index_guard`) fails CI on any unaccounted row, and `curated_len_matches_parsed_must_rows`\n\
          fails on a row-count drift. `every_covered_row_names_a_real_test` reads the library source and\n\
          fails on any test a Covered or Partial row cites that names no `#[test] fn` at that module\n\
-         path, or one that is `#[ignore]`d, so a deleted, renamed or ignored test fails the matrix\n\
-         itself; it also fails on a Partial row that cites no test or names no missing clause. Its limit:\n\
-         citations must be library unit tests in inline modules (`<module>::<inline mod>::<fn>`); any\n\
-         other form fails the check rather than passing it.\n\
+         path, or one that is `#[ignore]`d or that a `cfg` may leave out (on the test, a module or a\n\
+         module file; `cfg(test)` and `cfg(any(test, feature = \"test-support\"))` are accepted), so a\n\
+         deleted, renamed, ignored or configured-out test fails the matrix itself; it also fails on a\n\
+         Partial row that cites no test or names no missing clause. Its limit:\n\
+         citations must be library unit tests (`<module>::…::<fn>`), in modules that are inline or in\n\
+         their own files (`#[path]` followed); any other form fails the check rather than passing it.\n\
          A Covered or Partial row that declares a rejection must cite tests whose bodies name the error\n\
          it declares, directly or through an allowlisted helper; a row whose every cited test skips\n\
          when the `test-suite` submodule is absent fails, so each row cites at least one test that\n\
@@ -3006,21 +3022,32 @@ fn render_matrix() -> String {
 // Citation check: every Covered test exists in the library source
 // ---------------------------------------------------------------------------
 
-/// The library source a citation is resolved against, read at test run time
-/// so an edited source is seen without a rebuild.
-const SRC_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+/// The crate whose source a citation is resolved against, read at test run
+/// time so an edited source is seen without a rebuild.
+const CRATE_DIR: &str = env!("CARGO_MANIFEST_DIR");
 
 /// Why a cited test does not resolve to a real, currently-asserting `#[test]`.
 #[derive(Debug, PartialEq)]
 enum CitationProblem {
     /// Fewer than two `::` segments, or a segment that is not an identifier.
     Malformed,
-    /// Neither `src/<top>.rs` nor `src/<top>/mod.rs` exists.
-    NoSourceFile(String),
-    /// No inline `mod <m> {` at the expected indent.
+    /// `src/lib.rs` declares no `mod <top>;`.
+    TopModuleNotFound(String),
+    /// Neither `mod <m> {` nor `mod <m>;` at the expected indent.
     ModuleNotFound(String),
-    /// `mod <m>;`: a module in its own file, a form this check does not follow.
-    OutOfLineModule(String),
+    /// `mod <module>;` with none of the files it could be in the tree. No
+    /// files are named when a lone text was searched, with no tree to look in.
+    ModuleFileNotFound {
+        module: String,
+        looked_for: Vec<String>,
+    },
+    /// `mod <m>;` under a path attribute this check does not follow: one
+    /// inside an inline module, one in a `cfg_attr`, or one that is not a
+    /// plain relative path.
+    UnsupportedPathAttribute(String),
+    /// `item` is under a `cfg` that is not one of [`TEST_CFGS`], or under a
+    /// `cfg_attr`, so the test may not be compiled.
+    Conditional { item: String, attribute: String },
     /// No `fn` of that name directly in the module.
     NoSuchFunction,
     /// The `fn` exists but carries no `#[test]`.
@@ -3031,18 +3058,31 @@ enum CitationProblem {
 
 impl std::fmt::Display for CitationProblem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        const FORM: &str = "citations must be library unit tests in inline modules, \
-                            `<module>::<inline mod>::<fn>`";
+        const FORM: &str = "citations must be library unit tests, `<module>::…::<fn>`, \
+                            in modules that are inline or in their own files";
         match self {
             Self::Malformed => write!(f, "not a test path; {FORM}"),
-            Self::NoSourceFile(top) => write!(
+            Self::TopModuleNotFound(top) => {
+                write!(f, "no `mod {top};` in src/lib.rs; {FORM}")
+            }
+            Self::ModuleNotFound(m) => write!(f, "no `mod {m}` on this path"),
+            Self::ModuleFileNotFound { module, looked_for } => {
+                write!(f, "`mod {module};` has no file in the source read")?;
+                if !looked_for.is_empty() {
+                    write!(f, " (looked for {})", looked_for.join(", "))?;
+                }
+                Ok(())
+            }
+            Self::UnsupportedPathAttribute(m) => write!(
                 f,
-                "no src/{top}.rs or src/{top}/mod.rs in this crate; {FORM}"
+                "`mod {m};` has a path attribute this check does not follow (only a relative \
+                 `#[path = \"…\"]` outside inline modules is)"
             ),
-            Self::ModuleNotFound(m) => write!(f, "no inline `mod {m} {{` on this path"),
-            Self::OutOfLineModule(m) => write!(
+            Self::Conditional { item, attribute } => write!(
                 f,
-                "`mod {m};` is an out-of-line module, which this check does not follow; {FORM}"
+                "{item} is under `{attribute}`, so the test may not be compiled (only `{}` are \
+                 accepted)",
+                TEST_CFGS.join("` and `")
             ),
             Self::NoSuchFunction => write!(f, "no fn of that name in that module"),
             Self::NotATest => write!(f, "the fn carries no #[test]"),
@@ -3050,6 +3090,11 @@ impl std::fmt::Display for CitationProblem {
         }
     }
 }
+
+/// The conditions a cited test may be compiled under, on the test itself and
+/// on every module and module file that leads to it. Each holds in a unit test
+/// build whatever the platform and the features. `mutate.py` has the same list.
+const TEST_CFGS: &[&str] = &["cfg(test)", r#"cfg(any(test, feature = "test-support"))"#];
 
 /// `line` with exactly `indent` spaces of indentation stripped, or `None` if
 /// it is indented differently.
@@ -3067,19 +3112,21 @@ fn strip_visibility(item: &str) -> &str {
         .unwrap_or(item)
 }
 
-/// Every `.rs` file of a crate's `src/`, keyed by its path relative to `src/`
-/// with `/` separators and sorted by that path. The citation, rejection and
-/// skip checks all read source through it, so their self-tests can run on
-/// source text held in memory.
+/// Every `.rs` file of a crate's `src/` and `tests/vectors/`, keyed by its
+/// path relative to the crate directory with `/` separators and sorted by that
+/// path. The citation, rejection and skip checks all read source through it,
+/// so their self-tests can run on source text held in memory.
 struct SourceTree {
     files: Vec<(String, String)>,
 }
 
 impl SourceTree {
-    /// Every `.rs` file under `src_dir`, read recursively. Panics, naming the
-    /// path, on an I/O error: `src/` ships with the packaged crate, so a
-    /// failure here is loud rather than a silent pass.
-    fn read(src_dir: &Path) -> SourceTree {
+    /// Every `.rs` file under `src/` and, when it exists, `tests/vectors/` of
+    /// `crate_dir`, read recursively. Panics, naming the path, on an I/O
+    /// error: `src/` ships with the packaged crate, so a failure here is loud
+    /// rather than a silent pass. Nothing else under `tests/` is read: the
+    /// string literals of this file would look like source.
+    fn read(crate_dir: &Path) -> SourceTree {
         fn walk(dir: &Path, prefix: &str, files: &mut Vec<(String, String)>) {
             let entries = std::fs::read_dir(dir)
                 .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()));
@@ -3097,7 +3144,11 @@ impl SourceTree {
             }
         }
         let mut files = Vec::new();
-        walk(src_dir, "", &mut files);
+        walk(&crate_dir.join("src"), "src/", &mut files);
+        let vectors = crate_dir.join("tests/vectors");
+        if vectors.exists() {
+            walk(&vectors, "tests/vectors/", &mut files);
+        }
         files.sort();
         SourceTree { files }
     }
@@ -3112,16 +3163,141 @@ impl SourceTree {
         SourceTree { files }
     }
 
-    /// The source of module `top`: `{top}.rs`, else `{top}/mod.rs`.
-    fn module_source(&self, top: &str) -> Option<&str> {
-        let file = |path: String| {
-            self.files
-                .iter()
-                .find(|(p, _)| *p == path)
-                .map(|(_, text)| text.as_str())
-        };
-        file(format!("{top}.rs")).or_else(|| file(format!("{top}/mod.rs")))
+    /// The key and text of the file at `path`.
+    fn file(&self, path: &str) -> Option<(&str, &str)> {
+        self.files
+            .iter()
+            .find(|(p, _)| p == path)
+            .map(|(p, text)| (p.as_str(), text.as_str()))
     }
+
+    /// The file of the top-level module `top`: the one the `mod {top};` in
+    /// `src/lib.rs` leads to, as for rustc. A file under `src/` that no
+    /// declaration leads to is not compiled, so it does not count. Only in a
+    /// tree without a `src/lib.rs`, which the self-tests use, is the file
+    /// looked up by name.
+    fn top_module(&self, top: &str) -> Result<ModuleFile<'_>, CitationProblem> {
+        let absent = || CitationProblem::TopModuleNotFound(top.to_string());
+        let Some((lib, text)) = self.file("src/lib.rs") else {
+            return self.module_file(top, None, "src/lib.rs", "src");
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        match find_module(&lines, Scope::whole(&lines), top) {
+            Ok(Module::OutOfLine { path }) => self.module_file(top, path.as_deref(), lib, "src"),
+            Ok(Module::Inline(_)) | Err(CitationProblem::ModuleNotFound(_)) => Err(absent()),
+            Err(problem) => Err(problem),
+        }
+    }
+
+    /// The file of `mod {m};`, declared in the file `declaring` where child
+    /// modules are looked up in `children`. With a `#[path]`, it is that path
+    /// from the directory of `declaring`; without one, `{children}/{m}.rs`,
+    /// else `{children}/{m}/mod.rs`. A file with an inner attribute that may
+    /// configure it out is refused.
+    fn module_file(
+        &self,
+        m: &str,
+        path: Option<&str>,
+        declaring: &str,
+        children: &str,
+    ) -> Result<ModuleFile<'_>, CitationProblem> {
+        let looked_for = match path {
+            Some(path) => vec![normalized(&format!("{}/{path}", parent(declaring)))],
+            None => vec![
+                format!("{children}/{m}.rs"),
+                format!("{children}/{m}/mod.rs"),
+            ],
+        };
+        match looked_for.iter().find_map(|file| self.file(file)) {
+            Some((file, text)) => {
+                let lines: Vec<&str> = text.lines().collect();
+                check_inner_cfgs(&lines, Scope::whole(&lines), file)?;
+                Ok(ModuleFile::new(file, text, path.is_some()))
+            }
+            None => Err(CitationProblem::ModuleFileNotFound {
+                module: m.to_string(),
+                looked_for,
+            }),
+        }
+    }
+
+    /// The file that holds the module `top::{modules}`, following each
+    /// `mod m;` to its file, and how many of `modules` lead to that file: the
+    /// rest are inline in it.
+    fn module_source(
+        &self,
+        top: &str,
+        modules: &[&str],
+    ) -> Result<(ModuleFile<'_>, usize), CitationProblem> {
+        let mut file = self.top_module(top)?;
+        let mut lines: Vec<&str> = file.text.lines().collect();
+        let mut scope = Scope::whole(&lines);
+        let mut children = file.children.clone();
+        let mut followed = 0;
+        for (i, m) in modules.iter().enumerate() {
+            match find_module(&lines, scope, m)? {
+                Module::Inline(body) => {
+                    scope = body;
+                    children = format!("{children}/{m}");
+                }
+                Module::OutOfLine { path } => {
+                    file = self.module_file(m, path.as_deref(), file.path, &children)?;
+                    lines = file.text.lines().collect();
+                    scope = Scope::whole(&lines);
+                    children = file.children.clone();
+                    followed = i + 1;
+                }
+            }
+        }
+        Ok((file, followed))
+    }
+}
+
+/// A module's file in a [`SourceTree`].
+struct ModuleFile<'a> {
+    path: &'a str,
+    text: &'a str,
+    /// The directory the modules it declares are looked up in.
+    children: String,
+}
+
+impl<'a> ModuleFile<'a> {
+    /// The children of `a/m.rs` are in `a/m/`. Those of a `mod.rs`, and of a
+    /// file reached through `#[path]`, are in the file's own directory.
+    fn new(path: &'a str, text: &'a str, through_path: bool) -> ModuleFile<'a> {
+        let children = if through_path || path.ends_with("/mod.rs") {
+            parent(path)
+        } else {
+            path.strip_suffix(".rs").unwrap_or(path)
+        };
+        ModuleFile {
+            path,
+            text,
+            children: children.to_string(),
+        }
+    }
+}
+
+/// The directory of the file `path`.
+fn parent(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(dir, _)| dir)
+}
+
+/// `path` with its `.` segments dropped and each `..` resolved against the
+/// segment before it. A `..` that leaves the crate directory stays, and then
+/// matches no file of the tree.
+fn normalized(path: &str) -> String {
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." if segments.last().is_some_and(|last| *last != "..") => {
+                segments.pop();
+            }
+            _ => segments.push(segment),
+        }
+    }
+    segments.join("/")
 }
 
 /// The 0-based, inclusive line span of a function, from its `fn` line to the
@@ -3166,41 +3342,176 @@ fn fn_span(lines: &[&str], start: usize, indent: usize) -> Option<FnSpan> {
         .map(|end| FnSpan { start, end })
 }
 
+/// The lines of a module body, `to` excluded, and the indent of its items.
+#[derive(Clone, Copy)]
+struct Scope {
+    from: usize,
+    to: usize,
+    indent: usize,
+}
+
+impl Scope {
+    /// A whole file.
+    fn whole(lines: &[&str]) -> Scope {
+        Scope {
+            from: 0,
+            to: lines.len(),
+            indent: 0,
+        }
+    }
+}
+
+/// How a module is declared.
+enum Module {
+    /// `mod m {`, with its body.
+    Inline(Scope),
+    /// `mod m;`, with the value of its `#[path]`.
+    OutOfLine { path: Option<String> },
+}
+
+/// The first `mod {m} {` or `mod {m};` directly in `scope`. A `#[path]` inside
+/// an inline module is refused, because rustc resolves it from another
+/// directory than one at the top of a file. So is a module whose attributes,
+/// outer or inner, may configure it out.
+fn find_module(lines: &[&str], scope: Scope, m: &str) -> Result<Module, CitationProblem> {
+    let open = format!("mod {m} {{");
+    let decl = format!("mod {m};");
+    let absent = || CitationProblem::ModuleNotFound(m.to_string());
+    let (line, item) = (scope.from..scope.to)
+        .filter_map(|i| Some((i, strip_visibility(at_indent(lines[i], scope.indent)?))))
+        .find(|(_, item)| *item == open || *item == decl)
+        .ok_or_else(absent)?;
+    let attributes = attributes_above(&lines[scope.from..line]);
+    let named = format!("`mod {m}`");
+    if item == decl {
+        let path = match path_attribute(&attributes) {
+            Ok(path) if path.is_none() || scope.indent == 0 => path,
+            _ => return Err(CitationProblem::UnsupportedPathAttribute(m.to_string())),
+        };
+        check_cfgs(&attributes, &named)?;
+        return Ok(Module::OutOfLine { path });
+    }
+    check_cfgs(&attributes, &named)?;
+    let close = format!("{}}}", " ".repeat(scope.indent));
+    let from = line + 1;
+    let to = (from..scope.to)
+        .find(|&i| lines[i] == close)
+        .ok_or_else(absent)?;
+    let body = Scope {
+        from,
+        to,
+        indent: scope.indent + 4,
+    };
+    check_inner_cfgs(lines, body, &named)?;
+    Ok(Module::Inline(body))
+}
+
+/// `line` trimmed, without a `//` comment. A `//` after an odd number of `"`
+/// is inside a string.
+fn without_comment(line: &str) -> &str {
+    line.match_indices("//")
+        .find(|(i, _)| line[..*i].matches('"').count().is_multiple_of(2))
+        .map_or(line, |(i, _)| &line[..i])
+        .trim()
+}
+
+/// The outer attributes of the item just below `above`, each without its `#[`
+/// and with its lines joined. They are the lines directly above the item, `//`
+/// comments dropped, up to a blank line or a line that ends in `}`, `{` or
+/// `;`.
+fn attributes_above(above: &[&str]) -> Vec<String> {
+    let mut lines: Vec<&str> = above
+        .iter()
+        .rev()
+        .take_while(|line| !line.trim().is_empty())
+        .map(|line| without_comment(line))
+        .take_while(|line| !line.ends_with(['}', '{', ';']))
+        .collect();
+    lines.reverse();
+    let attributes = lines.concat();
+    attributes.split("#[").skip(1).map(str::to_string).collect()
+}
+
+/// Refuse `item` when one of `attributes`, each without its `#[` or `#![`, is
+/// a `cfg` that is not one of [`TEST_CFGS`], or a `cfg_attr`: that one can add
+/// a `cfg` or an `ignore`.
+fn check_cfgs(attributes: &[String], item: &str) -> Result<(), CitationProblem> {
+    let bare = |s: &str| s.split_whitespace().collect::<String>();
+    for attribute in attributes {
+        let attribute = attribute.trim();
+        let attribute = attribute.strip_suffix(']').unwrap_or(attribute);
+        if attribute.starts_with("cfg") && !TEST_CFGS.iter().any(|cfg| bare(cfg) == bare(attribute))
+        {
+            return Err(CitationProblem::Conditional {
+                item: item.to_string(),
+                attribute: attribute.to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// [`check_cfgs`] on the inner attributes of the module `item` whose body is
+/// `scope`. rustfmt puts each on a line of its own at the indent of the items;
+/// one that spans lines is not an accepted `cfg`.
+fn check_inner_cfgs(lines: &[&str], scope: Scope, item: &str) -> Result<(), CitationProblem> {
+    let attributes: Vec<String> = lines[scope.from..scope.to]
+        .iter()
+        .filter_map(|line| at_indent(line, scope.indent)?.strip_prefix("#!["))
+        .map(|attribute| without_comment(attribute).to_string())
+        .collect();
+    check_cfgs(&attributes, item)
+}
+
+/// The value of the `#[path = "…"]` among `attributes`, as
+/// [`attributes_above`] gives them, if there is one. `Err` for a path in a
+/// `cfg_attr`, and for a value that is absolute, empty or holds an escape.
+fn path_attribute(attributes: &[String]) -> Result<Option<String>, ()> {
+    for attribute in attributes {
+        if attribute.starts_with("cfg_attr") && attribute.contains("path") {
+            return Err(());
+        }
+        let Some(value) = attribute
+            .strip_prefix("path")
+            .and_then(|rest| rest.trim_start().strip_prefix('='))
+        else {
+            continue;
+        };
+        return value
+            .trim_start()
+            .strip_prefix('"')
+            .and_then(|value| value.strip_suffix("\"]"))
+            .filter(|path| !path.is_empty() && !path.starts_with('/'))
+            .filter(|path| !path.contains(['"', '\\']))
+            .map(|path| Some(path.to_string()))
+            .ok_or(());
+    }
+    Ok(None)
+}
+
 /// Where a `fn {name}(` sits directly inside the inline module path `modules`
-/// of `source`: the module body's first line, the `fn` line and the item
-/// indent. The descent is the one [`find_test_in_source`] documents.
+/// of `source`: the `fn` line, the item indent and the fn's attributes. The
+/// descent is the one [`find_test_in_source`] documents. A module in its own
+/// file is not in this text, so it is reported as missing. A fn whose
+/// attributes may configure it out is refused.
 fn locate_fn(
     lines: &[&str],
     modules: &[&str],
     name: &str,
-) -> Result<(usize, usize, usize), CitationProblem> {
-    let (mut from, mut to, mut indent) = (0, lines.len(), 0);
+) -> Result<(usize, usize, Vec<String>), CitationProblem> {
+    let mut scope = Scope::whole(lines);
     for m in modules {
-        let open = format!("mod {m} {{");
-        let decl = format!("mod {m};");
-        let mut body = None;
-        for (i, line) in lines.iter().enumerate().take(to).skip(from) {
-            let Some(item) = at_indent(line, indent) else {
-                continue;
-            };
-            let item = strip_visibility(item);
-            if item == decl {
-                return Err(CitationProblem::OutOfLineModule(m.to_string()));
+        scope = match find_module(lines, scope, m)? {
+            Module::Inline(body) => body,
+            Module::OutOfLine { .. } => {
+                return Err(CitationProblem::ModuleFileNotFound {
+                    module: m.to_string(),
+                    looked_for: Vec::new(),
+                });
             }
-            if item == open {
-                body = Some(i + 1);
-                break;
-            }
-        }
-        let Some(start) = body else {
-            return Err(CitationProblem::ModuleNotFound(m.to_string()));
         };
-        let close = format!("{}}}", " ".repeat(indent));
-        let Some(end) = (start..to).find(|&i| lines[i] == close) else {
-            return Err(CitationProblem::ModuleNotFound(m.to_string()));
-        };
-        (from, to, indent) = (start, end, indent + 4);
     }
+    let Scope { from, to, indent } = scope;
 
     let head = format!("fn {name}(");
     let Some(fn_line) = (from..to).find(|&i| {
@@ -3208,7 +3519,9 @@ fn locate_fn(
     }) else {
         return Err(CitationProblem::NoSuchFunction);
     };
-    Ok((from, fn_line, indent))
+    let attributes = attributes_above(&lines[from..fn_line]);
+    check_cfgs(&attributes, "the fn")?;
+    Ok((fn_line, indent, attributes))
 }
 
 /// The span of `name` if it is a `#[test] fn` directly inside the inline
@@ -3227,24 +3540,11 @@ fn find_test_in_source(
     name: &str,
 ) -> Result<FnSpan, CitationProblem> {
     let lines: Vec<&str> = source.lines().collect();
-    let (from, fn_line, indent) = locate_fn(&lines, modules, name)?;
-
-    let attributes: Vec<&str> = lines[from..fn_line]
-        .iter()
-        .rev()
-        .map(|line| line.trim())
-        .take_while(|line| {
-            !line.is_empty()
-                && !line.starts_with("//")
-                && !line.ends_with('}')
-                && !line.ends_with(';')
-                && !line.ends_with('{')
-        })
-        .collect();
-    if !attributes.contains(&"#[test]") {
+    let (fn_line, indent, attributes) = locate_fn(&lines, modules, name)?;
+    if !attributes.iter().any(|attribute| attribute == "test]") {
         return Err(CitationProblem::NotATest);
     }
-    if attributes.iter().any(|line| line.starts_with("#[ignore")) {
+    if attributes.iter().any(|a| a.starts_with("ignore")) {
         return Err(CitationProblem::Ignored);
     }
     fn_span(&lines, fn_line, indent).ok_or(CitationProblem::NoSuchFunction)
@@ -3258,7 +3558,7 @@ fn find_fn_in_source(
     name: &str,
 ) -> Result<FnSpan, CitationProblem> {
     let lines: Vec<&str> = source.lines().collect();
-    let (_, fn_line, indent) = locate_fn(&lines, modules, name)?;
+    let (fn_line, indent, _) = locate_fn(&lines, modules, name)?;
     fn_span(&lines, fn_line, indent).ok_or(CitationProblem::NoSuchFunction)
 }
 
@@ -3266,31 +3566,28 @@ fn find_fn_in_source(
 /// or [`find_fn_in_source`].
 type FindFn = fn(&str, &[&str], &str) -> Result<FnSpan, CitationProblem>;
 
-/// Resolve `path`, `<top>::<inline mod>…::<fn>`, in `tree` with `find`,
-/// returning the module source and the fn's span.
+/// Resolve `path`, `<top>::<mod>…::<fn>`, in `tree` with `find`, returning the
+/// path and the source of the file that holds the fn, and the fn's span.
 fn resolve_path<'a>(
     tree: &'a SourceTree,
     path: &str,
     find: FindFn,
-) -> Result<(&'a str, FnSpan), CitationProblem> {
+) -> Result<(&'a str, &'a str, FnSpan), CitationProblem> {
     let segments: Vec<&str> = path.split("::").collect();
     let identifier =
         |s: &&str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
     if segments.len() < 2 || !segments.iter().all(identifier) {
         return Err(CitationProblem::Malformed);
     }
-    let top = segments[0];
-    let source = tree
-        .module_source(top)
-        .ok_or_else(|| CitationProblem::NoSourceFile(top.to_string()))?;
     let (name, modules) = segments[1..].split_last().expect("at least two segments");
-    find(source, modules, name).map(|span| (source, span))
+    let (file, followed) = tree.module_source(segments[0], modules)?;
+    find(file.text, &modules[followed..], name).map(|span| (file.path, file.text, span))
 }
 
 /// The lines of the fn at `path` in `tree`, found with `find`, or `None` if
 /// it does not resolve.
 fn fn_body<'a>(tree: &'a SourceTree, path: &str, find: FindFn) -> Option<Vec<&'a str>> {
-    let (source, span) = resolve_path(tree, path, find).ok()?;
+    let (_, source, span) = resolve_path(tree, path, find).ok()?;
     Some(
         source
             .lines()
@@ -3303,14 +3600,15 @@ fn fn_body<'a>(tree: &'a SourceTree, path: &str, find: FindFn) -> Option<Vec<&'a
 /// Resolve one citation against the crate source in `tree`, returning the
 /// cited test's span.
 ///
-/// Supported form: `<top>::<inline mod>…::<fn>`, a library unit test in one or
-/// more inline modules of `src/<top>.rs` or `src/<top>/mod.rs`. Every other
-/// form (an integration test under `tests/`, a doctest, a test in another
-/// crate, a test in an out-of-line module) fails with a problem naming the
-/// supported form; none is skipped. Supporting another form means a new arm
-/// here, with a test.
+/// Supported form: `<top>::<mod>…::<fn>`, a library unit test whose modules are
+/// inline or in their own files; [`SourceTree::module_source`] follows a
+/// `mod m;` to its file, through a `#[path]` too. A module file that is not
+/// there is a problem, as is a file without the test, and a `cfg` on the way
+/// to the test that is not one of [`TEST_CFGS`]. Every other form (an
+/// integration test under `tests/`, a doctest, a test in another crate) fails;
+/// none is skipped. Supporting another form means a new arm here, with a test.
 fn check_citation(tree: &SourceTree, citation: &str) -> Result<FnSpan, CitationProblem> {
-    resolve_path(tree, citation, find_test_in_source).map(|(_, span)| span)
+    resolve_path(tree, citation, find_test_in_source).map(|(_, _, span)| span)
 }
 
 /// One line per citation of a `Covered` or `Partial` row in `rows` that does
@@ -3521,7 +3819,7 @@ fn names_token(body: &[&str], token: &str) -> bool {
     }) || literals.iter().any(|l| l == token)
 }
 
-/// Test helpers a `by` test may assert through, as `<top>::<inline mod>…::<fn>`.
+/// Test helpers a `by` test may assert through, as `<top>::<mod>…::<fn>`.
 /// Each must resolve to a fn at that path, and a call to one counts only if
 /// the helper's own body names the row's error. `expect_invalid_did_document`
 /// is not listed because no `by` test asserts through it.
@@ -3825,14 +4123,14 @@ fn curated_len_matches_parsed_must_rows() {
 }
 
 /// Every test a `Covered` or `Partial` row cites is a `#[test] fn` of that
-/// name at that module path in the library source, and is not `#[ignore]`d.
-/// FAILS, naming the row and the citation, on a test that was deleted,
-/// renamed, is not a `#[test]`, or is ignored, on a `Covered` or `Partial`
-/// row that cites no test, and on a `Partial` row that names no missing
-/// clause.
+/// name at that module path in the library source, is not `#[ignore]`d and is
+/// under no `cfg` that may leave it out. FAILS, naming the row and the
+/// citation, on a test that was deleted, renamed, is not a `#[test]`, is
+/// ignored or may be configured out, on a `Covered` or `Partial` row that
+/// cites no test, and on a `Partial` row that names no missing clause.
 #[test]
 fn every_covered_row_names_a_real_test() {
-    let problems = citation_problems(CURATED, &SourceTree::read(Path::new(SRC_DIR)));
+    let problems = citation_problems(CURATED, &SourceTree::read(Path::new(CRATE_DIR)));
     assert!(
         problems.is_empty(),
         "{} Covered citation(s) name no real, currently-asserting test \
@@ -3935,6 +4233,24 @@ fn find_test_in_source_rejects_an_ignored_test() {
     }
 }
 
+/// An attribute counts wherever it sits above the fn: over a comment line, and
+/// beside a trailing comment that ends in `;`.
+#[test]
+fn find_test_in_source_reads_attributes_past_comments() {
+    for above in [
+        "#[ignore]\n    // Why;\n    #[test]",
+        "#[ignore] // why;\n    #[test]",
+        "#[ignore = \"see https://example.org\"]\n    #[test] // why;",
+    ] {
+        let source = format!("mod tests {{\n    {above}\n    fn name() {{}}\n}}\n");
+        assert_eq!(
+            find_test_in_source(&source, &["tests"], "name"),
+            Err(CitationProblem::Ignored),
+            "{source}"
+        );
+    }
+}
+
 /// A same-named `#[test]` in a module nested inside the cited one, or in a
 /// sibling module, does not satisfy the cited path.
 #[test]
@@ -3952,7 +4268,8 @@ fn find_test_in_source_does_not_match_a_nested_or_sibling_module() {
 }
 
 /// A module path whose inline module is absent is reported by module name,
-/// and an out-of-line `mod m;` is reported as a form the check does not follow.
+/// and an out-of-line `mod m;`, whose file a lone text cannot give, as a
+/// module with no file.
 #[test]
 fn find_test_in_source_reports_missing_and_out_of_line_modules() {
     let source = "mod tests {\n    #[test]\n    fn name() {}\n}\n";
@@ -3972,19 +4289,489 @@ fn find_test_in_source_reports_missing_and_out_of_line_modules() {
     let out_of_line = "#[cfg(test)]\nmod tests;\n";
     assert_eq!(
         find_test_in_source(out_of_line, &["tests"], "name"),
-        Err(CitationProblem::OutOfLineModule("tests".into()))
+        Err(no_file("tests", &[]))
     );
 }
 
-/// Against the real crate source: an unknown top-level module has no source
-/// file, a path without `::` is malformed, a name absent from a real module is
+/// The problem of a `mod {module};` with no file at any of `looked_for`.
+fn no_file(module: &str, looked_for: &[&str]) -> CitationProblem {
+    CitationProblem::ModuleFileNotFound {
+        module: module.to_string(),
+        looked_for: looked_for.iter().map(|f| f.to_string()).collect(),
+    }
+}
+
+/// The file `citation` resolves to in a tree of `files`, and its span there.
+fn resolved(files: &[(&str, &str)], citation: &str) -> Result<(String, FnSpan), CitationProblem> {
+    let tree = SourceTree::from_memory(files);
+    let (file, _, span) = resolve_path(&tree, citation, find_test_in_source)?;
+    assert_eq!(check_citation(&tree, citation), Ok(span));
+    Ok((file.to_string(), span))
+}
+
+/// The answer of [`resolved`] for a one-line test on the 0-based `line` of
+/// `file`.
+fn at(file: &str, line: usize) -> Result<(String, FnSpan), CitationProblem> {
+    Ok((
+        file.to_string(),
+        FnSpan {
+            start: line,
+            end: line,
+        },
+    ))
+}
+
+/// `mod tests;` is `m/tests.rs` or `m/tests/mod.rs` below the declaring
+/// `m.rs`, beside a declaring `mod.rs`, and one directory deeper for each
+/// inline module around the declaration.
+#[test]
+fn a_citation_follows_an_out_of_line_module_to_its_file() {
+    const DECL: &str = "#[cfg(test)]\nmod tests;\n";
+    const TESTS: &str = "use super::*;\n\n#[test]\nfn name() {}\n";
+    for (declaring, file) in [
+        ("src/m.rs", "src/m/tests.rs"),
+        ("src/m.rs", "src/m/tests/mod.rs"),
+        ("src/m/mod.rs", "src/m/tests.rs"),
+    ] {
+        assert_eq!(
+            resolved(&[(declaring, DECL), (file, TESTS)], "m::tests::name"),
+            at(file, 3),
+            "{declaring}"
+        );
+    }
+    assert_eq!(
+        resolved(
+            &[
+                ("src/m.rs", "mod a {\n    pub(crate) mod b;\n}\n"),
+                ("src/m/a/b.rs", TESTS),
+                ("src/m/b.rs", "#[test]\nfn name() {}\n"),
+            ],
+            "m::a::b::name"
+        ),
+        at("src/m/a/b.rs", 3)
+    );
+}
+
+/// The descent goes on in the followed file: into the files of its own
+/// modules, and into the modules inline in it.
+#[test]
+fn a_citation_follows_a_module_nested_in_an_out_of_line_module() {
+    let files = [
+        ("src/m.rs", "mod tests;\n"),
+        (
+            "src/m/tests.rs",
+            "mod topic;\n\nmod inline {\n    #[test]\n    fn name() {}\n}\n",
+        ),
+        (
+            "src/m/tests/topic.rs",
+            "#[test]\nfn name() {}\n\nmod inner {\n    #[test]\n    fn name() {}\n}\n",
+        ),
+    ];
+    assert_eq!(
+        resolved(&files, "m::tests::topic::name"),
+        at("src/m/tests/topic.rs", 1)
+    );
+    assert_eq!(
+        resolved(&files, "m::tests::topic::inner::name"),
+        at("src/m/tests/topic.rs", 5)
+    );
+    assert_eq!(
+        resolved(&files, "m::tests::inline::name"),
+        at("src/m/tests.rs", 4)
+    );
+}
+
+/// A `#[path]` counts from the directory of the declaring file, and the
+/// modules a file reached that way declares are beside it, not under its stem.
+/// Other attributes and comments may sit around the `#[path]`.
+#[test]
+fn a_citation_follows_a_path_attribute() {
+    let files = [
+        ("src/m.rs", "mod tests;\n"),
+        (
+            "src/m/tests.rs",
+            "#[cfg(test)]\n#[path = \"../../tests/vectors/d.rs\"]\n// The drivers;\nmod vectors;\n",
+        ),
+        ("tests/vectors/d.rs", "mod kid;\n\n#[test]\nfn name() {}\n"),
+        ("tests/vectors/kid.rs", "#[test]\nfn name() {}\n"),
+        ("tests/vectors/d/kid.rs", "fn decoy() {}\n"),
+    ];
+    assert_eq!(
+        resolved(&files, "m::tests::vectors::name"),
+        at("tests/vectors/d.rs", 3)
+    );
+    assert_eq!(
+        resolved(&files, "m::tests::vectors::kid::name"),
+        at("tests/vectors/kid.rs", 1)
+    );
+}
+
+/// A top-level module is the file its declaration in `src/lib.rs` leads to,
+/// through a `#[path]` or by name.
+#[test]
+fn a_top_level_module_declared_with_a_path_in_lib_rs_resolves() {
+    let files = [
+        (
+            "src/lib.rs",
+            "pub mod m;\n\n#[cfg(test)]\n#[path = \"../tests/vectors/loader.rs\"]\npub(crate) mod loader;\n",
+        ),
+        ("src/m.rs", "#[test]\nfn name() {}\n"),
+        (
+            "tests/vectors/loader.rs",
+            "mod kid;\n\n#[test]\nfn name() {}\n",
+        ),
+        ("tests/vectors/kid.rs", "#[test]\nfn name() {}\n"),
+    ];
+    assert_eq!(
+        resolved(&files, "loader::name"),
+        at("tests/vectors/loader.rs", 3)
+    );
+    assert_eq!(
+        resolved(&files, "loader::kid::name"),
+        at("tests/vectors/kid.rs", 1)
+    );
+    assert_eq!(resolved(&files, "m::name"), at("src/m.rs", 1));
+}
+
+/// A file under `src/` that the declaration in `src/lib.rs` does not lead to
+/// is not compiled, so a test in it does not count: beside a `#[path]` that
+/// leads elsewhere, with no declaration, and beside an inline module of its
+/// name.
+#[test]
+fn a_top_level_file_that_lib_rs_does_not_lead_to_is_not_read() {
+    const NAME: &str = "#[test]\nfn name() {}\n";
+    const WITH_PATH: &str = "#[path = \"../tests/vectors/loader.rs\"]\nmod top;\n";
+    for stale in ["src/top.rs", "src/top/mod.rs"] {
+        assert_eq!(
+            resolved(
+                &[
+                    ("src/lib.rs", WITH_PATH),
+                    (stale, NAME),
+                    ("tests/vectors/loader.rs", "fn other() {}\n"),
+                ],
+                "top::name"
+            ),
+            Err(CitationProblem::NoSuchFunction),
+            "{stale}"
+        );
+        assert_eq!(
+            resolved(
+                &[
+                    ("src/lib.rs", WITH_PATH),
+                    (stale, "fn other() {}\n"),
+                    ("tests/vectors/loader.rs", NAME),
+                ],
+                "top::name"
+            ),
+            at("tests/vectors/loader.rs", 1),
+            "{stale}"
+        );
+        assert_eq!(
+            resolved(&[("src/lib.rs", WITH_PATH), (stale, NAME)], "top::name"),
+            Err(no_file("top", &["tests/vectors/loader.rs"])),
+            "{stale}"
+        );
+        for lib in ["pub mod m;\n", "mod top {\n    fn other() {}\n}\n"] {
+            assert_eq!(
+                resolved(&[("src/lib.rs", lib), (stale, NAME)], "top::name"),
+                Err(CitationProblem::TopModuleNotFound("top".into())),
+                "{stale}, {lib}"
+            );
+        }
+    }
+}
+
+/// A `mod m;` whose file is not in the tree is a problem that names the module
+/// and the files looked for, even when the declaring file holds a test of the
+/// cited name.
+#[test]
+fn a_citation_into_a_missing_module_file_fails() {
+    const NAME: &str = "\n#[test]\nfn name() {}\n";
+    let plain = format!("mod tests;\n{NAME}");
+    let through_path = format!("#[path = \"../tests/vectors/d.rs\"]\nmod tests;\n{NAME}");
+    let outside = format!("#[path = \"../../elsewhere/d.rs\"]\nmod tests;\n{NAME}");
+    assert_eq!(
+        resolved(&[("src/m.rs", &plain)], "m::tests::name"),
+        Err(no_file("tests", &["src/m/tests.rs", "src/m/tests/mod.rs"]))
+    );
+    assert_eq!(
+        resolved(
+            &[("src/m.rs", &through_path), ("src/m/tests.rs", NAME)],
+            "m::tests::name"
+        ),
+        Err(no_file("tests", &["tests/vectors/d.rs"]))
+    );
+    assert_eq!(
+        resolved(&[("src/m.rs", &outside)], "m::tests::name"),
+        Err(no_file("tests", &["../elsewhere/d.rs"]))
+    );
+    assert_eq!(
+        resolved(&[("src/lib.rs", &through_path)], "tests::name"),
+        Err(no_file("tests", &["tests/vectors/d.rs"]))
+    );
+    assert_eq!(
+        resolved(&[("src/lib.rs", &plain)], "undeclared::name"),
+        Err(CitationProblem::TopModuleNotFound("undeclared".into()))
+    );
+    let message = no_file("tests", &["src/m/tests.rs", "src/m/tests/mod.rs"]).to_string();
+    assert!(
+        message.contains("`mod tests;`") && message.contains("src/m/tests.rs, src/m/tests/mod.rs"),
+        "{message}"
+    );
+}
+
+/// Only the followed file counts: a test of the cited name in the declaring
+/// file or beside the followed one does not, nor does a plain or an ignored fn
+/// in it.
+#[test]
+fn a_test_absent_from_the_followed_file_fails() {
+    const NAME: &str = "#[test]\nfn name() {}\n";
+    let declaring = format!("mod tests;\n\n{NAME}");
+    let answer = |followed: &str| {
+        resolved(
+            &[
+                ("src/m.rs", &declaring),
+                ("src/m/tests.rs", followed),
+                ("src/m/tests/mod.rs", NAME),
+                ("src/m/other.rs", NAME),
+                ("src/tests.rs", NAME),
+            ],
+            "m::tests::name",
+        )
+    };
+    assert_eq!(answer(NAME), at("src/m/tests.rs", 1));
+    assert_eq!(
+        answer("#[test]\nfn other() {}\n"),
+        Err(CitationProblem::NoSuchFunction)
+    );
+    assert_eq!(
+        answer("#[test]\nfn other() {}\n\nfn name() {}\n"),
+        Err(CitationProblem::NotATest)
+    );
+    assert_eq!(
+        answer("#[test]\n#[ignore]\nfn name() {}\n"),
+        Err(CitationProblem::Ignored)
+    );
+}
+
+/// rustc resolves a `#[path]` inside an inline module from another directory,
+/// so the check refuses it, wherever the file is. It also refuses a path in a
+/// `cfg_attr` and one that is not plainly relative.
+#[test]
+fn a_path_attribute_inside_an_inline_module_is_refused() {
+    const NAME: &str = "#[test]\nfn name() {}\n";
+    let refused = || Err(CitationProblem::UnsupportedPathAttribute("b".into()));
+    assert_eq!(
+        resolved(
+            &[
+                (
+                    "src/m.rs",
+                    "mod a {\n    #[path = \"b.rs\"]\n    mod b;\n}\n"
+                ),
+                ("src/b.rs", NAME),
+                ("src/m/b.rs", NAME),
+                ("src/m/a/b.rs", NAME),
+            ],
+            "m::a::b::name"
+        ),
+        refused()
+    );
+    for attribute in [
+        "#[cfg_attr(test, path = \"b.rs\")]",
+        "#[cfg_attr(\n    test,\n    path = \"b.rs\"\n)]",
+        "#[path = \"/b.rs\"]",
+        "#[path = r\"b.rs\"]",
+    ] {
+        let declaring = format!("{attribute}\nmod b;\n");
+        let files = [("src/b.rs", NAME), ("src/m/b.rs", NAME)];
+        assert_eq!(
+            resolved(
+                &[&files[..], &[("src/m.rs", &declaring)]].concat(),
+                "m::b::name"
+            ),
+            refused(),
+            "{attribute}"
+        );
+        assert_eq!(
+            resolved(&[("src/lib.rs", &declaring)], "b::name"),
+            refused(),
+            "{attribute}"
+        );
+    }
+}
+
+/// The attributes the `cfg` self-tests put on an item, without the `#[` and
+/// the `]`: those that do not stop a citation, and those that do.
+const PASSING: &[&str] = &[
+    "cfg(test)",
+    "cfg(any(test, feature = \"test-support\"))",
+    "allow(dead_code)",
+];
+const REFUSED: &[&str] = &[
+    "cfg(any())",
+    "cfg(unix)",
+    "cfg(not(test))",
+    "cfg(all(test, unix))",
+    "cfg(feature = \"test-support\")",
+    "cfg_attr(unix, cfg(any()))",
+    "cfg_attr(unix, ignore)",
+];
+
+/// The problem of `item` under `attribute`.
+fn conditional(item: &str, attribute: &str) -> CitationProblem {
+    CitationProblem::Conditional {
+        item: item.to_string(),
+        attribute: attribute.to_string(),
+    }
+}
+
+/// A `cfg` on a `mod` line, of a module in its own file, inline or at the top
+/// level, is accepted only when a unit test build always meets it.
+#[test]
+fn a_cfg_on_a_mod_line_is_judged() {
+    const NAME: &str = "#[test]\nfn name() {}\n";
+    let answers = |attribute: &str| {
+        let out_of_line = format!("#[{attribute}]\nmod b;\n");
+        let nested = format!("mod a {{\n    #[{attribute}]\n    mod b;\n}}\n");
+        let inline = format!("#[{attribute}]\nmod b {{\n    #[test]\n    fn name() {{}}\n}}\n");
+        [
+            resolved(
+                &[("src/m.rs", &out_of_line), ("src/m/b.rs", NAME)],
+                "m::b::name",
+            ),
+            resolved(
+                &[("src/m.rs", &nested), ("src/m/a/b.rs", NAME)],
+                "m::a::b::name",
+            ),
+            resolved(&[("src/m.rs", &inline)], "m::b::name"),
+            resolved(
+                &[("src/lib.rs", &out_of_line), ("src/b.rs", NAME)],
+                "b::name",
+            ),
+        ]
+    };
+    for attribute in PASSING {
+        for answer in answers(attribute) {
+            assert!(answer.is_ok(), "{attribute}: {answer:?}");
+        }
+    }
+    for attribute in REFUSED {
+        for answer in answers(attribute) {
+            assert_eq!(answer, Err(conditional("`mod b`", attribute)));
+        }
+    }
+    // Of two declarations the first counts, so its `cfg` is the one judged.
+    let two = "#[cfg(unix)]\nmod b;\n#[cfg(not(unix))]\n#[path = \"c.rs\"]\nmod b;\n";
+    assert_eq!(
+        resolved(
+            &[("src/m.rs", two), ("src/m/b.rs", NAME), ("src/c.rs", NAME)],
+            "m::b::name"
+        ),
+        Err(conditional("`mod b`", "cfg(unix)"))
+    );
+}
+
+/// So is an inner attribute of a module: of a file on the way to the test, the
+/// last one or not, and of an inline module.
+#[test]
+fn an_inner_cfg_of_a_module_is_judged() {
+    const NAME: &str = "#[test]\nfn name() {}\n";
+    let answers = |attribute: &str| {
+        let last = format!("//! Docs.\n\n#![{attribute}]\n\n{NAME}");
+        let between = format!("//! Docs.\n#![{attribute}] // why;\n\nmod c;\n");
+        let inline =
+            format!("mod b {{\n    #![{attribute}]\n\n    #[test]\n    fn name() {{}}\n}}\n");
+        [
+            (
+                "src/m/b.rs",
+                resolved(
+                    &[("src/m.rs", "mod b;\n"), ("src/m/b.rs", &last)],
+                    "m::b::name",
+                ),
+            ),
+            (
+                "src/m/b.rs",
+                resolved(
+                    &[
+                        ("src/m.rs", "mod b;\n"),
+                        ("src/m/b.rs", &between),
+                        ("src/m/b/c.rs", NAME),
+                    ],
+                    "m::b::c::name",
+                ),
+            ),
+            (
+                "src/m.rs",
+                resolved(
+                    &[("src/lib.rs", "mod m;\n"), ("src/m.rs", &last)],
+                    "m::name",
+                ),
+            ),
+            ("`mod b`", resolved(&[("src/m.rs", &inline)], "m::b::name")),
+        ]
+    };
+    for attribute in PASSING {
+        for (_, answer) in answers(attribute) {
+            assert!(answer.is_ok(), "{attribute}: {answer:?}");
+        }
+    }
+    for attribute in REFUSED {
+        for (item, answer) in answers(attribute) {
+            assert_eq!(answer, Err(conditional(item, attribute)));
+        }
+    }
+}
+
+/// And so is a `cfg` on the test, wherever it sits among its attributes. The
+/// `cfg` of the item before it does not count.
+#[test]
+fn a_cfg_on_the_test_is_judged() {
+    let answers = |attribute: &str| {
+        [
+            format!("#[{attribute}]\n#[test]\nfn name() {{}}\n"),
+            format!("#[test]\n#[{attribute}]\nfn name() {{}}\n"),
+            format!("#[{attribute}] // why;\n#[test]\nfn name() {{}}\n"),
+            format!("#[{attribute}]\n// Why;\n#[test]\nfn name() {{}}\n"),
+        ]
+        .map(|text| resolved(&[("src/m.rs", &text)], "m::name"))
+    };
+    for attribute in PASSING {
+        for answer in answers(attribute) {
+            assert!(answer.is_ok(), "{attribute}: {answer:?}");
+        }
+    }
+    for attribute in REFUSED {
+        for answer in answers(attribute) {
+            assert_eq!(answer, Err(conditional("the fn", attribute)));
+        }
+    }
+    let spanning = "#[cfg(any(\n    unix,\n    windows\n))]\n#[test]\nfn name() {}\n";
+    assert_eq!(
+        resolved(&[("src/m.rs", spanning)], "m::name"),
+        Err(conditional("the fn", "cfg(any(unix,windows))"))
+    );
+    let neighbour = "#[cfg(unix)]\nfn other() {}\n#[test]\nfn name() {}\n";
+    assert_eq!(
+        resolved(&[("src/m.rs", neighbour)], "m::name"),
+        at("src/m.rs", 3)
+    );
+
+    let message = conditional("`mod b`", "cfg(unix)").to_string();
+    assert!(
+        message.contains("`mod b` is under `cfg(unix)`") && message.contains("`cfg(test)`"),
+        "{message}"
+    );
+}
+
+/// Against the real crate source: an unknown top-level module is not
+/// declared, a path without `::` is malformed, a name absent from a real module is
 /// missing, and a real cited test resolves.
 #[test]
 fn check_citation_resolves_against_the_crate_source() {
-    let src = &SourceTree::read(Path::new(SRC_DIR));
+    let src = &SourceTree::read(Path::new(CRATE_DIR));
     assert_eq!(
         check_citation(src, "nosuchmodule::tests::x"),
-        Err(CitationProblem::NoSourceFile("nosuchmodule".into()))
+        Err(CitationProblem::TopModuleNotFound("nosuchmodule".into()))
     );
     assert_eq!(
         check_citation(src, "nocolons"),
@@ -4001,7 +4788,7 @@ fn check_citation_resolves_against_the_crate_source() {
     assert!(
         check_citation(
             src,
-            "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied"
+            "resolver::tests::rotation::a_later_update_at_the_introducing_height_is_found_and_applied"
         )
         .is_ok()
     );
@@ -4012,7 +4799,7 @@ fn check_citation_resolves_against_the_crate_source() {
 #[test]
 fn citation_problems_names_the_row_and_the_bad_citation() {
     const GOOD: &str =
-        "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied";
+        "resolver::tests::rotation::a_later_update_at_the_introducing_height_is_found_and_applied";
     const BOGUS: &str = "resolver::tests::a_test_that_was_renamed_away";
     let rows = [
         ConformanceRow {
@@ -4033,7 +4820,7 @@ fn citation_problems_names_the_row_and_the_bad_citation() {
             status: Status::Gap("not implemented"),
         },
     ];
-    let problems = citation_problems(&rows, &SourceTree::read(Path::new(SRC_DIR)));
+    let problems = citation_problems(&rows, &SourceTree::read(Path::new(CRATE_DIR)));
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(
         problems[0].contains("synthetic.md:good-and-bogus") && problems[0].contains(BOGUS),
@@ -4051,7 +4838,7 @@ fn citation_problems_names_the_row_and_the_bad_citation() {
             rejection: Rejection::NotARejection,
         },
     }];
-    let problems = citation_problems(&empty, &SourceTree::read(Path::new(SRC_DIR)));
+    let problems = citation_problems(&empty, &SourceTree::read(Path::new(CRATE_DIR)));
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(
         problems[0].contains("synthetic.md:empty") && problems[0].contains("cites no test"),
@@ -4065,7 +4852,7 @@ fn citation_problems_names_the_row_and_the_bad_citation() {
 #[test]
 fn citation_problems_flags_a_partial_row_without_tests_or_missing_clause() {
     const GOOD: &str =
-        "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied";
+        "resolver::tests::rotation::a_later_update_at_the_introducing_height_is_found_and_applied";
     let rows = [
         ConformanceRow {
             id: "synthetic.md:partial-without-tests",
@@ -4101,7 +4888,7 @@ fn citation_problems_flags_a_partial_row_without_tests_or_missing_clause() {
             },
         },
     ];
-    let problems = citation_problems(&rows, &SourceTree::read(Path::new(SRC_DIR)));
+    let problems = citation_problems(&rows, &SourceTree::read(Path::new(CRATE_DIR)));
     assert_eq!(problems.len(), 2, "{problems:?}");
     assert!(
         problems[0].contains("synthetic.md:partial-without-tests")
@@ -4182,7 +4969,7 @@ fn rejection_cell_renders_each_kind() {
 /// every allowlisted helper resolves.
 #[test]
 fn every_rejection_row_is_asserted_by_a_cited_test_naming_its_error() {
-    let tree = SourceTree::read(Path::new(SRC_DIR));
+    let tree = SourceTree::read(Path::new(CRATE_DIR));
     let mut problems = helper_problems(&tree, TOKEN_HELPERS);
     problems.extend(rejection_problems(CURATED, &tree, TOKEN_HELPERS));
     assert!(
@@ -4373,7 +5160,7 @@ fn rejects_row(
 #[test]
 fn rejection_problems_flag_a_rejection_with_no_by_test_or_justification() {
     const SRC: &str = "mod tests {\n    #[test]\n    fn t() {\n        assert!(matches!(run(), Err(Btcr2Error::InvalidDidUpdate(_))));\n    }\n}\n";
-    let tree = SourceTree::from_memory(&[("m.rs", SRC)]);
+    let tree = SourceTree::from_memory(&[("src/m.rs", SRC)]);
     let positive_only = |id, reason| ConformanceRow {
         id,
         file: "synthetic.md",
@@ -4439,7 +5226,7 @@ fn rejection_problems_flag_a_by_test_the_row_does_not_cite() {
     }
 }
 "#;
-    let tree = SourceTree::from_memory(&[("m.rs", SRC)]);
+    let tree = SourceTree::from_memory(&[("src/m.rs", SRC)]);
     let rows = [rejects_row(
         "synthetic.md:uncited-by",
         &["m::tests::names_it"],
@@ -4487,7 +5274,7 @@ fn rejection_problems_flag_a_by_test_whose_body_lacks_the_token() {
     }
 }
 "#;
-    let tree = SourceTree::from_memory(&[("m.rs", SRC)]);
+    let tree = SourceTree::from_memory(&[("src/m.rs", SRC)]);
     const T: &str = "Btcr2Error::InvalidDidUpdate";
     let rows = [
         rejects_row(
@@ -4554,7 +5341,7 @@ fn rejection_problems_flag_a_failing_second_pair() {
     }
 }
 "#;
-    let tree = SourceTree::from_memory(&[("m.rs", SRC)]);
+    let tree = SourceTree::from_memory(&[("src/m.rs", SRC)]);
     let rows = [
         rejects_row(
             "synthetic.md:second-pair-fails",
@@ -4590,7 +5377,7 @@ fn rejection_problems_flag_a_failing_second_pair() {
 #[test]
 fn rejection_problems_flag_an_empty_errors_list() {
     const SRC: &str = "mod tests {\n    #[test]\n    fn t() {\n        assert!(matches!(run(), Err(Btcr2Error::InvalidDidUpdate(_))));\n    }\n}\n";
-    let tree = SourceTree::from_memory(&[("m.rs", SRC)]);
+    let tree = SourceTree::from_memory(&[("src/m.rs", SRC)]);
     let rows = [
         rejects_row("synthetic.md:no-pairs", &["m::tests::t"], &[]),
         rejects_row(
@@ -4679,7 +5466,7 @@ fn rejection_problems_flag_a_token_only_in_a_message_or_a_comment() {
     }
 }
 "##;
-    let tree = SourceTree::from_memory(&[("m.rs", SRC)]);
+    let tree = SourceTree::from_memory(&[("src/m.rs", SRC)]);
     const T: &str = "Btcr2Error::InvalidDidUpdate";
     let rows = [
         rejects_row(
@@ -4790,7 +5577,7 @@ fn rejection_problems_flag_an_allowlisted_helper_that_lacks_the_token() {
     }
 }
 "#;
-    let tree = SourceTree::from_memory(&[("m.rs", SRC)]);
+    let tree = SourceTree::from_memory(&[("src/m.rs", SRC)]);
     const T: &str = "Btcr2Error::InvalidDidUpdate";
     let helpers = ["m::tests::good_helper", "m::tests::bad_helper"];
     let rows = [
@@ -4838,7 +5625,7 @@ fn rejection_problems_flag_an_allowlisted_helper_that_lacks_the_token() {
 #[test]
 fn helper_problems_flag_an_allowlisted_helper_that_does_not_resolve() {
     const SRC: &str = "mod tests {\n    fn present(err: Btcr2Error) -> bool {\n        matches!(err, Btcr2Error::InvalidDidUpdate(_))\n    }\n}\n";
-    let tree = SourceTree::from_memory(&[("m.rs", SRC)]);
+    let tree = SourceTree::from_memory(&[("src/m.rs", SRC)]);
     let problems = helper_problems(
         &tree,
         &[
@@ -4855,7 +5642,7 @@ fn helper_problems_flag_an_allowlisted_helper_that_does_not_resolve() {
     );
     assert!(
         problems[1].contains("nomodule::tests::present")
-            && problems[1].contains("no src/nomodule.rs"),
+            && problems[1].contains("looked for src/nomodule.rs"),
         "{problems:?}"
     );
 }
@@ -4865,7 +5652,7 @@ fn helper_problems_flag_an_allowlisted_helper_that_does_not_resolve() {
 /// without it. `BTCR2_REQUIRE_TEST_SUITE` does not change the result.
 #[test]
 fn no_row_rests_only_on_tests_that_skip_without_the_test_suite() {
-    let problems = skip_problems(CURATED, &SourceTree::read(Path::new(SRC_DIR)));
+    let problems = skip_problems(CURATED, &SourceTree::read(Path::new(CRATE_DIR)));
     assert!(
         problems.is_empty(),
         "{} row(s) cite only tests that skip without the test-suite submodule \
@@ -4881,7 +5668,7 @@ fn no_row_rests_only_on_tests_that_skip_without_the_test_suite() {
 /// an in-memory resolver test, or the path helpers that are not roots.
 #[test]
 fn skip_reaching_set_on_the_crate_source() {
-    let set = skip_reaching(&SourceTree::read(Path::new(SRC_DIR)));
+    let set = skip_reaching(&SourceTree::read(Path::new(CRATE_DIR)));
     for name in [
         "test_suite_checked_out",
         "read_fixture_or_skip",
@@ -4949,7 +5736,7 @@ fn skip_problems_flag_a_row_whose_citations_all_skip() {
     }
 }
 "#;
-    let tree = SourceTree::from_memory(&[("test_vectors.rs", TEST_VECTORS), ("m.rs", M)]);
+    let tree = SourceTree::from_memory(&[("src/test_vectors.rs", TEST_VECTORS), ("src/m.rs", M)]);
     let set = skip_reaching(&tree);
     for name in [
         "test_suite_checked_out",
@@ -5025,7 +5812,7 @@ fn skip_reaching_closes_over_callers_listed_before_their_callees() {
     }
 }
 "#;
-    let tree = SourceTree::from_memory(&[("test_vectors.rs", TEST_VECTORS), ("m.rs", M)]);
+    let tree = SourceTree::from_memory(&[("src/test_vectors.rs", TEST_VECTORS), ("src/m.rs", M)]);
     let set = skip_reaching(&tree);
     for name in ["deep", "outer", "inner"] {
         assert!(set.contains(name), "{name} missing from {set:?}");

@@ -7,7 +7,6 @@
 //! JSON body reads it with [`MinConf::from_json_value`]. Each refusal converts
 //! to a [`Btcr2Error`] with the code `INVALID_OPTIONS`, and no refusal repeats
 //! the value it refuses.
-#![warn(clippy::unwrap_used)]
 
 use std::fmt;
 use std::num::NonZeroU64;

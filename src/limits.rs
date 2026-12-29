@@ -36,7 +36,6 @@
 //! that text can be as long as the document, update or request it came in;
 //! without the cut the error would grow with the input. Each caller has its
 //! own limit.
-#![warn(clippy::unwrap_used)]
 
 use serde_json::{Number, Value};
 use std::ops::Range;

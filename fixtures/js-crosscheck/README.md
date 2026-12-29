@@ -28,7 +28,7 @@
   `n: 9007199254740992` with that one integer edited: RFC 8785 writes both as
   `9007199254740992`, so one signature covers both texts. The crate refuses it as not I-JSON
   (RFC 8785 §3.1, §5) and so does its signer;
-  `document::tests::golden_cross_implementation_signed_update_bytes` checks all of that and
+  `document::tests::update_format::golden_cross_implementation_signed_update_bytes` checks all of that and
   rewrites the file under `BLESS=1`. The JS side rounds the integer when it parses, so its
   hash for this case is the hash of the update holding 2^53, which the Rust test compares
   with `Update::json_document_hash`.

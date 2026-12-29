@@ -2,89 +2,89 @@
  {
   "row": "security-considerations.md:avoid-late-publishing",
   "label": "a",
-  "desc": "`src/resolver.rs` `judge_pass`: an error from `process_beacon_signals` becomes an empty set of tuples (`.unwrap_or(Tuples::Built(Vec::new()))`; a pass with a missing update is dropped whole)",
+  "desc": "`src/resolver/walk.rs` `judge_pass`: an error from `process_beacon_signals` becomes an empty set of tuples (`.unwrap_or(Tuples::Built(Vec::new()))`; a pass with a missing update is dropped whole)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/walk.rs",
     "old": "let built = match self.process_beacon_signals(&pass, final_round)? {",
     "new": "let built = match self\n            .process_beacon_signals(&pass, final_round)\n            .unwrap_or(Tuples::Built(Vec::new()))\n        {"
    }
   ],
   "tests": [
-   "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-   "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
-   "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
-   "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data"
+   "resolver::tests::versions::unknown_signal_hash_raises_missing_update_data",
+   "resolver::tests::rotation::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+   "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+   "resolver::tests::beacon_scan::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data"
   ]
  },
  {
   "row": "security-considerations.md:avoid-late-publishing",
   "label": "b",
-  "desc": "`src/resolver.rs` `judge_pass`: the signal sort key wrapped in `std::cmp::Reverse` (descending)",
+  "desc": "`src/resolver/walk.rs` `judge_pass`: the signal sort key wrapped in `std::cmp::Reverse` (descending)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/walk.rs",
     "old": "        signals.sort_by_cached_key(|s| {\n            (\n                s.update.target_version_id(),\n                s.block_height,\n                txid_display_key(&s.txid),\n                s.beacon_address.to_string(),\n            )\n        });",
     "new": "        signals.sort_by_cached_key(|s| {\n            std::cmp::Reverse((\n                s.update.target_version_id(),\n                s.block_height,\n                txid_display_key(&s.txid),\n                s.beacon_address.to_string(),\n            ))\n        });"
    }
   ],
   "tests": [
-   "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-   "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
-   "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
-   "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data"
+   "resolver::tests::versions::unknown_signal_hash_raises_missing_update_data",
+   "resolver::tests::rotation::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+   "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+   "resolver::tests::beacon_scan::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data"
   ]
  },
  {
   "row": "security-considerations.md:avoid-late-publishing",
   "label": "c",
-  "desc": "`src/resolver.rs` `process_beacon_signals`: a signal whose update is missing is skipped and the walk goes on (`continue` instead of `return Err(e)`; skipped, not refused)",
+  "desc": "`src/resolver/content.rs` `process_beacon_signals`: a signal whose update is missing is skipped and the walk goes on (`continue` instead of `return Err(e)`; skipped, not refused)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "                Err(e) if second_round.is_empty() => return Err(e),",
     "new": "                Err(_) if second_round.is_empty() => continue,"
    }
   ],
   "tests": [
-   "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-   "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
-   "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
-   "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data"
+   "resolver::tests::versions::unknown_signal_hash_raises_missing_update_data",
+   "resolver::tests::rotation::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+   "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+   "resolver::tests::beacon_scan::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data"
   ]
  },
  {
   "row": "security-considerations.md:invalidation-attacks",
   "label": "a",
-  "desc": "`src/resolver.rs` `judge_pass`: an error from `process_beacon_signals` becomes an empty set of tuples (`.unwrap_or(Tuples::Built(Vec::new()))`; a pass with a missing update is dropped whole)",
+  "desc": "`src/resolver/walk.rs` `judge_pass`: an error from `process_beacon_signals` becomes an empty set of tuples (`.unwrap_or(Tuples::Built(Vec::new()))`; a pass with a missing update is dropped whole)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/walk.rs",
     "old": "let built = match self.process_beacon_signals(&pass, final_round)? {",
     "new": "let built = match self\n            .process_beacon_signals(&pass, final_round)\n            .unwrap_or(Tuples::Built(Vec::new()))\n        {"
    }
   ],
   "tests": [
-   "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-   "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
-   "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data"
+   "resolver::tests::versions::unknown_signal_hash_raises_missing_update_data",
+   "resolver::tests::beacon_scan::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+   "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data"
   ]
  },
  {
   "row": "security-considerations.md:invalidation-attacks",
   "label": "c",
-  "desc": "`src/resolver.rs` `process_beacon_signals`: a signal whose update is missing is skipped and the walk goes on (`continue` instead of `return Err(e)`; skipped, not refused)",
+  "desc": "`src/resolver/content.rs` `process_beacon_signals`: a signal whose update is missing is skipped and the walk goes on (`continue` instead of `return Err(e)`; skipped, not refused)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "                Err(e) if second_round.is_empty() => return Err(e),",
     "new": "                Err(_) if second_round.is_empty() => continue,"
    }
   ],
   "tests": [
-   "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-   "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
-   "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data"
+   "resolver::tests::versions::unknown_signal_hash_raises_missing_update_data",
+   "resolver::tests::beacon_scan::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+   "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data"
   ]
  },
  {
@@ -99,43 +99,43 @@
    }
   ],
   "tests": [
-   "resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash",
-   "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
-   "document::tests::resolve_external_rejects_a_genesis_document_the_did_did_not_commit_to"
+   "resolver::tests::options::sidecar_lookup_table_keyed_by_jcs_hash",
+   "resolver::tests::signals::pending_announcement_resolves_to_the_confirmed_version",
+   "document::tests::genesis::resolve_external_rejects_a_genesis_document_the_did_did_not_commit_to"
   ]
  },
  {
   "row": "resolve.md:input-through-decode-and-sidecar",
   "label": "b",
-  "desc": "`src/document.rs` `resolve_external`: the genesis-hash comparison skipped (`if false && shipped != hash`)",
+  "desc": "`src/document/genesis.rs` `initial_from_genesis_value`: the genesis-hash comparison skipped (`if false && shipped != hash`)",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/genesis.rs",
     "old": "if shipped != hash {",
     "new": "if false && shipped != hash {"
    }
   ],
   "tests": [
-   "resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash",
-   "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
-   "document::tests::resolve_external_rejects_a_genesis_document_the_did_did_not_commit_to"
+   "resolver::tests::options::sidecar_lookup_table_keyed_by_jcs_hash",
+   "resolver::tests::signals::pending_announcement_resolves_to_the_confirmed_version",
+   "document::tests::genesis::resolve_external_rejects_a_genesis_document_the_did_did_not_commit_to"
   ]
  },
  {
   "row": "resolve.md:input-through-decode-and-sidecar",
   "label": "c",
-  "desc": "`src/document.rs` `build_update_lookup_table`: the sidecar's update lookup table keyed by the unsigned update's hash instead of the signed update's JSON Document Hash",
+  "desc": "`src/document/resolution.rs` `build_update_lookup_table`: the sidecar's update lookup table keyed by the unsigned update's hash instead of the signed update's JSON Document Hash",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/resolution.rs",
     "old": "        let Some(hash) = entry.json_document_hash() else {\n            continue;\n        };",
     "new": "        let mut unsigned = entry.as_ref().clone();\n        if let Some(members) = unsigned.as_object_mut() {\n            members.remove(\"proof\");\n        }\n        let Ok(hash) = crate::jcs::hash(&unsigned) else {\n            continue;\n        };"
    }
   ],
   "tests": [
-   "resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash",
-   "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
-   "document::tests::resolve_external_rejects_a_genesis_document_the_did_did_not_commit_to"
+   "resolver::tests::options::sidecar_lookup_table_keyed_by_jcs_hash",
+   "resolver::tests::signals::pending_announcement_resolves_to_the_confirmed_version",
+   "document::tests::genesis::resolve_external_rejects_a_genesis_document_the_did_did_not_commit_to"
   ]
  },
  {
@@ -179,121 +179,121 @@
  {
   "row": "resolve.md:process-genesis-document-placeholder",
   "label": "a",
-  "desc": "`src/document.rs` `IntermediateDocument::into_initial`: the `check_genesis_id` call dropped",
+  "desc": "`src/document/genesis.rs` `IntermediateDocument::into_initial`: the `check_genesis_id` call dropped",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/genesis.rs",
     "old": "        check_genesis_id(&initial, did)?;\n        Ok(initial)",
     "new": "        let _ = check_genesis_id;\n        Ok(initial)"
    }
   ],
   "tests": [
-   "document::tests::test_from_external_intermediate",
-   "document::tests::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one",
-   "document::tests::a_genesis_number_is_resolved_in_its_rfc_8785_spelling",
-   "document::tests::a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content",
-   "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
-   "document::tests::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
-   "document::tests::an_escaped_placeholder_key_that_collides_with_the_did_is_refused"
+   "document::tests::parsing::test_from_external_intermediate",
+   "document::tests::genesis::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one",
+   "document::tests::supplied_genesis::a_genesis_number_is_resolved_in_its_rfc_8785_spelling",
+   "document::tests::supplied_genesis::a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content",
+   "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+   "document::tests::genesis::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
+   "document::tests::genesis::an_escaped_placeholder_key_that_collides_with_the_did_is_refused"
   ]
  },
  {
   "row": "resolve.md:process-genesis-document-placeholder",
   "label": "b",
-  "desc": "`src/document.rs` `replace_text`: placeholder substitution replaces only the first occurrence (`replacen(.., 1)`)",
+  "desc": "`src/document/genesis.rs` `replace_text`: placeholder substitution replaces only the first occurrence (`replacen(.., 1)`)",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/genesis.rs",
     "old": "let replaced = text.replace(from, to);",
     "new": "let replaced = text.replacen(from, to, 1);"
    }
   ],
   "tests": [
-   "document::tests::test_from_external_intermediate",
-   "document::tests::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one",
-   "document::tests::a_genesis_number_is_resolved_in_its_rfc_8785_spelling",
-   "document::tests::a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content",
-   "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
-   "document::tests::an_escaped_placeholder_key_that_collides_with_the_did_is_refused"
+   "document::tests::parsing::test_from_external_intermediate",
+   "document::tests::genesis::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one",
+   "document::tests::supplied_genesis::a_genesis_number_is_resolved_in_its_rfc_8785_spelling",
+   "document::tests::supplied_genesis::a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content",
+   "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+   "document::tests::genesis::an_escaped_placeholder_key_that_collides_with_the_did_is_refused"
   ]
  },
  {
   "row": "resolve.md:process-genesis-document-placeholder",
   "label": "c",
-  "desc": "`src/document.rs` `IntermediateDocument::into_initial`: the placeholder is replaced in serde_json's serialization of the genesis document, not its RFC 8785 text",
+  "desc": "`src/document/genesis.rs` `IntermediateDocument::into_initial`: the placeholder is replaced in serde_json's serialization of the genesis document, not its RFC 8785 text",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/genesis.rs",
     "old": "let text = crate::jcs::canonicalize(&self.json_data).map_err(|e| {",
     "new": "let text = serde_json::to_string(&self.json_data).map_err(|e| {"
    }
   ],
   "tests": [
-   "document::tests::test_from_external_intermediate",
-   "document::tests::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one",
-   "document::tests::a_genesis_number_is_resolved_in_its_rfc_8785_spelling",
-   "document::tests::a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content",
-   "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
-   "document::tests::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
-   "document::tests::an_escaped_placeholder_key_that_collides_with_the_did_is_refused"
+   "document::tests::parsing::test_from_external_intermediate",
+   "document::tests::genesis::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one",
+   "document::tests::supplied_genesis::a_genesis_number_is_resolved_in_its_rfc_8785_spelling",
+   "document::tests::supplied_genesis::a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content",
+   "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+   "document::tests::genesis::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
+   "document::tests::genesis::an_escaped_placeholder_key_that_collides_with_the_did_is_refused"
   ]
  },
  {
   "row": "resolve.md:process-genesis-document-placeholder",
   "label": "d",
-  "desc": "`src/document.rs` `replace_text`: the repeated-member check of the substituted text skipped (two members of one name after substitution collapse to the last)",
+  "desc": "`src/document/genesis.rs` `replace_text`: the repeated-member check of the substituted text skipped (two members of one name after substitution collapse to the last)",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/genesis.rs",
     "old": "    if let Some(pointer) = crate::json::first_repeat(replaced.as_bytes()).map_err(not_json)? {",
     "new": "    if let Some(pointer) = None::<String> {"
    }
   ],
   "tests": [
-   "document::tests::test_from_external_intermediate",
-   "document::tests::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one",
-   "document::tests::a_genesis_number_is_resolved_in_its_rfc_8785_spelling",
-   "document::tests::a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content",
-   "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
-   "document::tests::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
-   "document::tests::an_escaped_placeholder_key_that_collides_with_the_did_is_refused"
+   "document::tests::parsing::test_from_external_intermediate",
+   "document::tests::genesis::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one",
+   "document::tests::supplied_genesis::a_genesis_number_is_resolved_in_its_rfc_8785_spelling",
+   "document::tests::supplied_genesis::a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content",
+   "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+   "document::tests::genesis::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
+   "document::tests::genesis::an_escaped_placeholder_key_that_collides_with_the_did_is_refused"
   ]
  },
  {
   "row": "resolve.md:process-genesis-document-placeholder",
   "label": "e",
-  "desc": "`src/document.rs` `IntermediateDocument::into_initial`: the text the placeholder is replaced in spells its `_` as the JSON escape `\\u005f` (RFC 8785 writes it plain), so an escaped placeholder is left unsubstituted; in that text every placeholder is escaped",
+  "desc": "`src/document/genesis.rs` `IntermediateDocument::into_initial`: the text the placeholder is replaced in spells its `_` as the JSON escape `\\u005f` (RFC 8785 writes it plain), so an escaped placeholder is left unsubstituted; in that text every placeholder is escaped",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/genesis.rs",
     "old": "let json_data = replace_text(&text, DID_PLACEHOLDER, did.encode())?;",
     "new": "let escaped = format!(\"did:btcr2:{}u005f\", char::from(0x5c_u8));\n        let json_data =\n            replace_text(&text.replace(DID_PLACEHOLDER, &escaped), DID_PLACEHOLDER, did.encode())?;"
    }
   ],
   "tests": [
-   "document::tests::test_from_external_intermediate",
-   "document::tests::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one",
-   "document::tests::a_genesis_number_is_resolved_in_its_rfc_8785_spelling",
-   "document::tests::a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content",
-   "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
-   "document::tests::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
-   "document::tests::an_escaped_placeholder_key_that_collides_with_the_did_is_refused"
+   "document::tests::parsing::test_from_external_intermediate",
+   "document::tests::genesis::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one",
+   "document::tests::supplied_genesis::a_genesis_number_is_resolved_in_its_rfc_8785_spelling",
+   "document::tests::supplied_genesis::a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content",
+   "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+   "document::tests::genesis::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
+   "document::tests::genesis::an_escaped_placeholder_key_that_collides_with_the_did_is_refused"
   ]
  },
  {
   "row": "resolve.md:process-genesis-document-placeholder",
   "label": "f",
-  "desc": "`src/document.rs` `check_genesis_id`: returns `Ok(())` at once (`if false && initial.fields.id != *did`), so a genesis document whose `id` is another DID is accepted on every path",
+  "desc": "`src/document/genesis.rs` `check_genesis_id`: returns `Ok(())` at once (`if false && initial.fields.id != *did`), so a genesis document whose `id` is another DID is accepted on every path",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/genesis.rs",
     "old": "    if initial.fields.id != *did {",
     "new": "    if false && initial.fields.id != *did {"
    }
   ],
   "tests": [
-   "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
-   "document::tests::sidecar_initial_validation_refuses_an_initial_document_whose_id_is_another_did"
+   "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+   "document::tests::genesis::sidecar_initial_validation_refuses_an_initial_document_whose_id_is_another_did"
   ]
  },
  {
@@ -308,232 +308,232 @@
    }
   ],
   "tests": [
-   "document::tests::beacons_accessor",
-   "document::tests::the_spec_example_key_based_did_renders_the_spec_initial_document"
+   "document::tests::beacons::beacons_accessor",
+   "document::tests::beacons::the_spec_example_key_based_did_renders_the_spec_initial_document"
   ]
  },
  {
   "row": "resolve.md:render-initial-did-document-bitcoin-uri",
   "label": "b",
-  "desc": "`src/document.rs` `generate_beacons`: the P2TR beacon is left out of the rendered template (two services instead of three)",
+  "desc": "`src/document/genesis.rs` `generate_beacons`: the P2TR beacon is left out of the rendered template (two services instead of three)",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/genesis.rs",
     "old": "        Beacon::new(did.service_id(p2tr_id), BeaconType::Singleton, p2tr_beacon),\n    ])",
     "new": "    ])\n    .map(|beacons| {\n        let _ = (p2tr_id, p2tr_beacon);\n        beacons\n    })"
    }
   ],
   "tests": [
-   "document::tests::beacons_accessor",
-   "document::tests::the_spec_example_key_based_did_renders_the_spec_initial_document"
+   "document::tests::beacons::beacons_accessor",
+   "document::tests::beacons::the_spec_example_key_based_did_renders_the_spec_initial_document"
   ]
  },
  {
   "row": "resolve.md:render-initial-did-document-bitcoin-uri",
   "label": "c",
-  "desc": "`src/document.rs` `generate_beacons`: the `#initialP2PKH` service is rendered with the P2WPKH address and `#initialP2WPKH` with the P2PKH address",
+  "desc": "`src/document/genesis.rs` `generate_beacons`: the `#initialP2PKH` service is rendered with the P2WPKH address and `#initialP2WPKH` with the P2PKH address",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/genesis.rs",
     "old": "            did.service_id(p2pkh_id),\n            BeaconType::Singleton,\n            p2pkh_beacon,\n        ),\n        Beacon::new(\n            did.service_id(p2wpkh_id),\n            BeaconType::Singleton,\n            p2wpkh_beacon,",
     "new": "            did.service_id(p2pkh_id),\n            BeaconType::Singleton,\n            p2wpkh_beacon,\n        ),\n        Beacon::new(\n            did.service_id(p2wpkh_id),\n            BeaconType::Singleton,\n            p2pkh_beacon,"
    }
   ],
   "tests": [
-   "document::tests::beacons_accessor",
-   "document::tests::the_spec_example_key_based_did_renders_the_spec_initial_document"
+   "document::tests::beacons::beacons_accessor",
+   "document::tests::beacons::the_spec_example_key_based_did_renders_the_spec_initial_document"
   ]
  },
  {
   "row": "resolve.md:parse-rendered-template-conformant-doc",
   "label": "a",
-  "desc": "`src/document.rs` `deterministically_generate`: `@context` deleted from the k1 template",
+  "desc": "`src/document/genesis.rs` `deterministically_generate`: `@context` deleted from the k1 template",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/genesis.rs",
     "old": "            \"id\": did.encode(),\n            \"@context\": [DID_CORE_V1_1_CONTEXT, BTCR2_V1_CONTEXT],\n            \"verificationMethod\": [{\n                \"id\": verification_method_id,",
     "new": "            \"id\": did.encode(),\n            \"verificationMethod\": [{\n                \"id\": verification_method_id,"
    }
   ],
   "tests": [
-   "document::tests::deterministically_generate"
+   "document::tests::genesis::deterministically_generate"
   ]
  },
  {
   "row": "resolve.md:signal-confirmed-min-conf",
   "label": "a",
-  "desc": "`src/resolver.rs` `find_next_signals`: the confirmations comparison `<` becomes `<=` (a signal at exactly `minConf` is skipped)",
+  "desc": "`src/resolver/signals.rs` `find_next_signals`: the confirmations comparison `<` becomes `<=` (a signal at exactly `minConf` is skipped)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/signals.rs",
     "old": "if confirmations(self.chain_tip_height, block_height) < self.min_conf.get() {",
     "new": "if confirmations(self.chain_tip_height, block_height) <= self.min_conf.get() {"
    }
   ],
   "tests": [
-   "resolver::tests::signal_below_min_conf_is_skipped_and_at_min_conf_applies",
-   "resolver::tests::min_conf_one_applies_a_one_confirmation_signal",
-   "resolver::tests::unconfirmed_needed_signal_is_skipped",
-   "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
-   "resolver::tests::a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one",
-   "resolver::tests::an_unconfirmed_signal_at_the_tip_is_not_processed_at_min_conf_one"
+   "resolver::tests::confirmations::signal_below_min_conf_is_skipped_and_at_min_conf_applies",
+   "resolver::tests::confirmations::min_conf_one_applies_a_one_confirmation_signal",
+   "resolver::tests::signals::unconfirmed_needed_signal_is_skipped",
+   "resolver::tests::signals::pending_announcement_resolves_to_the_confirmed_version",
+   "resolver::tests::options::a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one",
+   "resolver::tests::confirmations::an_unconfirmed_signal_at_the_tip_is_not_processed_at_min_conf_one"
   ]
  },
  {
   "row": "resolve.md:signal-confirmed-min-conf",
   "label": "b",
-  "desc": "`src/resolver.rs` `find_next_signals`: the `minConf` check disabled (`if false && \u2026`)",
+  "desc": "`src/resolver/signals.rs` `find_next_signals`: the `minConf` check disabled (`if false && \u2026`)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/signals.rs",
     "old": "if confirmations(self.chain_tip_height, block_height) < self.min_conf.get() {",
     "new": "if false && confirmations(self.chain_tip_height, block_height) < self.min_conf.get() {"
    }
   ],
   "tests": [
-   "resolver::tests::signal_below_min_conf_is_skipped_and_at_min_conf_applies",
-   "resolver::tests::min_conf_one_applies_a_one_confirmation_signal",
-   "resolver::tests::unconfirmed_needed_signal_is_skipped",
-   "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
-   "resolver::tests::a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one",
-   "resolver::tests::an_unconfirmed_signal_at_the_tip_is_not_processed_at_min_conf_one"
+   "resolver::tests::confirmations::signal_below_min_conf_is_skipped_and_at_min_conf_applies",
+   "resolver::tests::confirmations::min_conf_one_applies_a_one_confirmation_signal",
+   "resolver::tests::signals::unconfirmed_needed_signal_is_skipped",
+   "resolver::tests::signals::pending_announcement_resolves_to_the_confirmed_version",
+   "resolver::tests::options::a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one",
+   "resolver::tests::confirmations::an_unconfirmed_signal_at_the_tip_is_not_processed_at_min_conf_one"
   ]
  },
  {
   "row": "resolve.md:signal-confirmed-min-conf",
   "label": "c",
-  "desc": "`src/resolver.rs` `find_next_signals`: `Status::Unconfirmed => continue` instead yields a confirmation at the caller's tip (height `chain_tip_height`, a default time, `BlockHash::all_zeros()`)",
+  "desc": "`src/resolver/signals.rs` `find_next_signals`: `Status::Unconfirmed => continue` instead yields a confirmation at the caller's tip (height `chain_tip_height`, a default time, `BlockHash::all_zeros()`)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/signals.rs",
     "old": "                    Status::Unconfirmed => continue,",
-    "new": "                    Status::Unconfirmed => (\n                        DateTime::<Utc>::default(),\n                        self.chain_tip_height,\n                        BlockHash::all_zeros(),\n                    ),"
+    "new": "                    Status::Unconfirmed => (\n                        chrono::DateTime::<chrono::Utc>::default(),\n                        self.chain_tip_height,\n                        esploda::bitcoin::BlockHash::all_zeros(),\n                    ),"
    }
   ],
   "tests": [
-   "resolver::tests::signal_below_min_conf_is_skipped_and_at_min_conf_applies",
-   "resolver::tests::min_conf_one_applies_a_one_confirmation_signal",
-   "resolver::tests::unconfirmed_needed_signal_is_skipped",
-   "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
-   "resolver::tests::a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one",
-   "resolver::tests::an_unconfirmed_signal_at_the_tip_is_not_processed_at_min_conf_one"
+   "resolver::tests::confirmations::signal_below_min_conf_is_skipped_and_at_min_conf_applies",
+   "resolver::tests::confirmations::min_conf_one_applies_a_one_confirmation_signal",
+   "resolver::tests::signals::unconfirmed_needed_signal_is_skipped",
+   "resolver::tests::signals::pending_announcement_resolves_to_the_confirmed_version",
+   "resolver::tests::options::a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one",
+   "resolver::tests::confirmations::an_unconfirmed_signal_at_the_tip_is_not_processed_at_min_conf_one"
   ]
  },
  {
   "row": "resolve.md:update-hash-compared-to-signal",
   "label": "a",
-  "desc": "`src/document.rs` `build_update_lookup_table`: the sidecar's update lookup table keyed by the unsigned update's hash instead of the signed update's JSON Document Hash",
+  "desc": "`src/document/resolution.rs` `build_update_lookup_table`: the sidecar's update lookup table keyed by the unsigned update's hash instead of the signed update's JSON Document Hash",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/resolution.rs",
     "old": "        let Some(hash) = entry.json_document_hash() else {\n            continue;\n        };",
     "new": "        let mut unsigned = entry.as_ref().clone();\n        if let Some(members) = unsigned.as_object_mut() {\n            members.remove(\"proof\");\n        }\n        let Ok(hash) = crate::jcs::hash(&unsigned) else {\n            continue;\n        };"
    }
   ],
   "tests": [
-   "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
-   "resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash"
+   "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+   "resolver::tests::options::sidecar_lookup_table_keyed_by_jcs_hash"
   ]
  },
  {
   "row": "resolve.md:late-publishing-raised",
   "label": "a",
-  "desc": "`src/resolver.rs` `apply_signals`: the version-gap `return Err(Btcr2Error::late_publishing(\u2026))` becomes `continue`",
+  "desc": "`src/resolver/walk.rs` `apply_signals`: the version-gap `return Err(Btcr2Error::late_publishing(\u2026))` becomes `continue`",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/walk.rs",
     "old": "                return Err(Btcr2Error::late_publishing(format!(\n                    \"found targetVersionId {target_version_id} while the current versionId is {}\",\n                    self.current_version_id\n                )));",
     "new": "                continue;"
    }
   ],
   "tests": [
-   "resolver::tests::version_time_after_a_skipped_version_is_late_publishing",
-   "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation"
+   "resolver::tests::versions::version_time_after_a_skipped_version_is_late_publishing",
+   "resolver::tests::rotation::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation"
   ]
  },
  {
   "row": "resolve.md:capability-invocation-entry-identifies-proof-vm",
   "label": "a",
-  "desc": "`src/document.rs` `invoking_public_key`: the capabilityInvocation lookup falls back to the first entry instead of refusing",
+  "desc": "`src/document/signed_update.rs` `invoking_public_key`: the capabilityInvocation lookup falls back to the first entry instead of refusing",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "                absolutize_did_url(id, &self.id) == target\n            })\n            .ok_or_else(|| {",
     "new": "                absolutize_did_url(id, &self.id) == target\n            })\n            .or_else(|| self.capability_invocation.iter().next())\n            .ok_or_else(|| {"
    }
   ],
   "tests": [
-   "document::tests::apply_update_accepts_embedded_capability_invocation",
-   "document::tests::apply_update_rejects_vm_not_in_capability_invocation",
-   "document::tests::apply_update_rejects_embedded_object_with_foreign_id"
+   "document::tests::verification_methods::apply_update_accepts_embedded_capability_invocation",
+   "document::tests::signed_updates::apply_update_rejects_vm_not_in_capability_invocation",
+   "document::tests::verification_methods::apply_update_rejects_embedded_object_with_foreign_id"
   ]
  },
  {
   "row": "resolve.md:capability-invocation-entry-identifies-proof-vm",
   "label": "b",
-  "desc": "`src/document.rs` `invoking_public_key`: the embedded-object arm never matches",
+  "desc": "`src/document/signed_update.rs` `invoking_public_key`: the embedded-object arm never matches",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "                absolutize_did_url(id, &self.id) == target\n            })\n            .ok_or_else(|| {",
     "new": "                matches!(entry, VerificationRelationship::Reference(_))\n                    && absolutize_did_url(id, &self.id) == target\n            })\n            .ok_or_else(|| {"
    }
   ],
   "tests": [
-   "document::tests::apply_update_accepts_embedded_capability_invocation",
-   "document::tests::apply_update_rejects_vm_not_in_capability_invocation",
-   "document::tests::apply_update_rejects_embedded_object_with_foreign_id"
+   "document::tests::verification_methods::apply_update_accepts_embedded_capability_invocation",
+   "document::tests::signed_updates::apply_update_rejects_vm_not_in_capability_invocation",
+   "document::tests::verification_methods::apply_update_rejects_embedded_object_with_foreign_id"
   ]
  },
  {
   "row": "update.md:apply-patch-invalid-did-update-on-failure",
   "label": "a",
-  "desc": "`src/document.rs` `construct_unsigned_update`: the patch result ignored (`let _ = apply_patch_bounded(..)`)",
+  "desc": "`src/document/signed_update.rs` `construct_unsigned_update`: the patch result ignored (`let _ = apply_patch_bounded(..)`)",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "        apply_patch_bounded(&mut target_value, patch)?;\n\n        check_id_unchanged(",
     "new": "        let _ = apply_patch_bounded(&mut target_value, patch);\n\n        check_id_unchanged("
    }
   ],
   "tests": [
-   "document::tests::construct_signed_update_rejects_failing_patch",
-   "document::tests::update_rejects_id_change",
-   "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update"
+   "document::tests::signed_updates::construct_signed_update_rejects_failing_patch",
+   "document::tests::signed_updates::update_rejects_id_change",
+   "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update"
   ]
  },
  {
   "row": "update.md:apply-patch-invalid-did-update-on-failure",
   "label": "b",
-  "desc": "`src/document.rs` `construct_unsigned_update`: the `check_id_unchanged` call dropped",
+  "desc": "`src/document/signed_update.rs` `construct_unsigned_update`: the `check_id_unchanged` call dropped",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "        check_id_unchanged(&self.json_data, &target_value)?;\n\n        // Re-validate conformance",
     "new": "        // Re-validate conformance"
    }
   ],
   "tests": [
-   "document::tests::construct_signed_update_rejects_failing_patch",
-   "document::tests::update_rejects_id_change",
-   "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update"
+   "document::tests::signed_updates::construct_signed_update_rejects_failing_patch",
+   "document::tests::signed_updates::update_rejects_id_change",
+   "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update"
   ]
  },
  {
   "row": "update.md:apply-patch-invalid-did-update-on-failure",
   "label": "c",
-  "desc": "`src/document.rs` `construct_unsigned_update`: the conformance re-parse of the patched document skipped (the source document stands in)",
+  "desc": "`src/document/signed_update.rs` `construct_unsigned_update`: the conformance re-parse of the patched document skipped (the source document stands in)",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "        let target = Document::from_json_value(target_value).map_err(|e| {\n            Btcr2Error::invalid_did_update(\"patched document is non-conformant\").with_source(e)\n        })?;",
     "new": "        let target = Document::from_json_value(target_value.clone()).unwrap_or_else(|_| self.clone());"
    }
   ],
   "tests": [
-   "document::tests::construct_signed_update_rejects_failing_patch",
-   "document::tests::update_rejects_id_change",
-   "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update"
+   "document::tests::signed_updates::construct_signed_update_rejects_failing_patch",
+   "document::tests::signed_updates::update_rejects_id_change",
+   "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update"
   ]
  },
  {
@@ -551,7 +551,7 @@
    "update::tests::unsigned_update_has_four_contexts",
    "update::tests::unsigned_update_field_set",
    "update::tests::unsigned_update_hashes_are_base64url_no_pad",
-   "resolver::tests::op_vectors_update_signs_to_expected_hashes"
+   "resolver::tests::vectors::update_rows::op_vectors_update_signs_to_expected_hashes"
   ]
  },
  {
@@ -569,145 +569,145 @@
    "update::tests::unsigned_update_has_four_contexts",
    "update::tests::unsigned_update_field_set",
    "update::tests::unsigned_update_hashes_are_base64url_no_pad",
-   "resolver::tests::op_vectors_update_signs_to_expected_hashes"
+   "resolver::tests::vectors::update_rows::op_vectors_update_signs_to_expected_hashes"
   ]
  },
  {
   "row": "update.md:invalid-did-update-capability-invocation-lacks-id",
   "label": "a",
-  "desc": "`src/document.rs` `invoking_public_key`: an id no `capabilityInvocation` entry names falls back to a referenced entry, so a method of `verificationMethod` outside the set is accepted",
+  "desc": "`src/document/signed_update.rs` `invoking_public_key`: an id no `capabilityInvocation` entry names falls back to a referenced entry, so a method of `verificationMethod` outside the set is accepted",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "                absolutize_did_url(id, &self.id) == target\n            })\n            .ok_or_else(|| {",
     "new": "                absolutize_did_url(id, &self.id) == target\n            })\n            .or_else(|| {\n                self.capability_invocation\n                    .iter()\n                    .find(|entry| matches!(entry, VerificationRelationship::Reference(_)))\n            })\n            .ok_or_else(|| {"
    }
   ],
   "tests": [
-   "document::tests::update_rejects_vm_not_in_capability_invocation"
+   "document::tests::signed_updates::update_rejects_vm_not_in_capability_invocation"
   ]
  },
  {
   "row": "update.md:invalid-did-update-capability-invocation-lacks-id",
   "label": "b",
-  "desc": "`src/document.rs` `construct_signed_update`: the signing key is read from `verificationMethod` directly, without the `capabilityInvocation` lookup",
+  "desc": "`src/document/signed_update.rs` `construct_signed_update`: the signing key is read from `verificationMethod` directly, without the `capabilityInvocation` lookup",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "        let public_key = self.fields.invoking_public_key(verification_method_id)?;",
     "new": "        let public_key = self\n            .fields\n            .verification_method\n            .iter()\n            .find(|method| {\n                absolutize_did_url(&method.id.0, &self.fields.id)\n                    == absolutize_did_url(verification_method_id, &self.fields.id)\n            })\n            .and_then(|method| method.public_key_multibase.as_deref())\n            .and_then(|multikey| PublicKey::from_multikey(multikey).ok())\n            .ok_or_else(|| Btcr2Error::invalid_did_update(\"no such verification method\"))?;"
    }
   ],
   "tests": [
-   "document::tests::update_rejects_vm_not_in_capability_invocation"
+   "document::tests::signed_updates::update_rejects_vm_not_in_capability_invocation"
   ]
  },
  {
   "row": "update.md:invalid-did-update-referenced-vm-missing",
   "label": "a",
-  "desc": "`src/document.rs` `invoking_public_key`: the signing-method lookup falls back to the first verification method",
+  "desc": "`src/document/signed_update.rs` `invoking_public_key`: the signing-method lookup falls back to the first verification method",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "                .find(|method| absolutize_did_url(&method.id.0, &self.id) == target)\n",
     "new": "                .find(|method| absolutize_did_url(&method.id.0, &self.id) == target)\n                .or(self.verification_method.first())\n"
    }
   ],
   "tests": [
-   "document::tests::construct_signed_update_rejects_reference_to_missing_verification_method",
-   "document::tests::apply_update_rejects_reference_to_missing_verification_method"
+   "document::tests::verification_methods::construct_signed_update_rejects_reference_to_missing_verification_method",
+   "document::tests::verification_methods::apply_update_rejects_reference_to_missing_verification_method"
   ]
  },
  {
   "row": "update.md:invalid-did-update-signing-method-checks",
   "label": "a",
-  "desc": "`src/document.rs` `check_invoking_method`: the signing method's `type` is not checked",
+  "desc": "`src/document/signed_update.rs` `check_invoking_method`: the signing method's `type` is not checked",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "    if type_ != \"Multikey\" {",
     "new": "    if false && type_ != \"Multikey\" {"
    }
   ],
   "tests": [
-   "document::tests::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
-   "document::tests::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
-   "document::tests::apply_update_rejects_a_signing_method_controlled_by_another_did",
-   "document::tests::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
-   "document::tests::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
-   "document::tests::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1"
+   "document::tests::verification_methods::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
+   "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
+   "document::tests::verification_methods::apply_update_rejects_a_signing_method_controlled_by_another_did",
+   "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
+   "document::tests::verification_methods::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
+   "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1"
   ]
  },
  {
   "row": "update.md:invalid-did-update-signing-method-checks",
   "label": "b",
-  "desc": "`src/document.rs` `check_invoking_method`: the signing method's `controller` is not checked",
+  "desc": "`src/document/signed_update.rs` `check_invoking_method`: the signing method's `controller` is not checked",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "    if controller != did {",
     "new": "    if false && controller != did {"
    }
   ],
   "tests": [
-   "document::tests::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
-   "document::tests::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
-   "document::tests::apply_update_rejects_a_signing_method_controlled_by_another_did",
-   "document::tests::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
-   "document::tests::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
-   "document::tests::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1"
+   "document::tests::verification_methods::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
+   "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
+   "document::tests::verification_methods::apply_update_rejects_a_signing_method_controlled_by_another_did",
+   "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
+   "document::tests::verification_methods::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
+   "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1"
   ]
  },
  {
   "row": "update.md:invalid-did-update-signing-method-checks",
   "label": "c",
-  "desc": "`src/document.rs` `check_invoking_method`: a key that is missing or not a secp256k1 Multikey is replaced by another secp256k1 key instead of refused",
+  "desc": "`src/document/signed_update.rs` `check_invoking_method`: a key that is missing or not a secp256k1 Multikey is replaced by another secp256k1 key instead of refused",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "    decode_invoking_multikey(public_key_multibase)\n}",
     "new": "    decode_invoking_multikey(public_key_multibase)\n        .or_else(|_| decode_invoking_multikey(Some(\"zQ3shMz7nd5uSD9m3MiWn4JPi5HXsPmy2TARFHVZKaQMosELV\")))\n}"
    }
   ],
   "tests": [
-   "document::tests::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
-   "document::tests::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
-   "document::tests::apply_update_rejects_a_signing_method_controlled_by_another_did",
-   "document::tests::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
-   "document::tests::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
-   "document::tests::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1"
+   "document::tests::verification_methods::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
+   "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
+   "document::tests::verification_methods::apply_update_rejects_a_signing_method_controlled_by_another_did",
+   "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
+   "document::tests::verification_methods::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
+   "document::tests::verification_methods::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1"
   ]
  },
  {
   "row": "update.md:data-integrity-config-conformant",
   "label": "a",
-  "desc": "`src/document.rs` `construct_signed_update`: the proof `verificationMethod` is empty",
+  "desc": "`src/document/signed_update.rs` `construct_signed_update`: the proof `verificationMethod` is empty",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "            proof_purpose: ProofPurpose::CapabilityInvocation,\n            verification_method: absolutize_did_url(verification_method_id, &self.fields.id),",
     "new": "            proof_purpose: ProofPurpose::CapabilityInvocation,\n            verification_method: String::new(),"
    }
   ],
   "tests": [
-   "document::tests::data_integrity_config_shape",
-   "document::tests::data_integrity_config_is_the_full_literal"
+   "document::tests::update_format::data_integrity_config_shape",
+   "document::tests::update_format::data_integrity_config_is_the_full_literal"
   ]
  },
  {
   "row": "update.md:data-integrity-config-conformant",
   "label": "b",
-  "desc": "`src/document.rs` `construct_signed_update`: the proof `capabilityAction` is `\"Read\"`",
+  "desc": "`src/document/signed_update.rs` `construct_signed_update`: the proof `capabilityAction` is `\"Read\"`",
   "edits": [
    {
-    "file": "src/document.rs",
+    "file": "src/document/signed_update.rs",
     "old": "            capability_action: \"Write\".to_string(),\n            invocation_target: None,\n        };\n\n        // Sign over",
     "new": "            capability_action: \"Read\".to_string(),\n            invocation_target: None,\n        };\n\n        // Sign over"
    }
   ],
   "tests": [
-   "document::tests::data_integrity_config_shape",
-   "document::tests::data_integrity_config_is_the_full_literal"
+   "document::tests::update_format::data_integrity_config_shape",
+   "document::tests::update_format::data_integrity_config_is_the_full_literal"
   ]
  },
  {
@@ -745,35 +745,35 @@
  {
   "row": "terminology.md:must-not-complete-resolution-if-data-missing",
   "label": "a",
-  "desc": "`src/resolver.rs` `judge_pass`: an error from `process_beacon_signals` becomes an empty set of tuples (`.unwrap_or(Tuples::Built(Vec::new()))`; a pass with a missing update is dropped whole)",
+  "desc": "`src/resolver/walk.rs` `judge_pass`: an error from `process_beacon_signals` becomes an empty set of tuples (`.unwrap_or(Tuples::Built(Vec::new()))`; a pass with a missing update is dropped whole)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/walk.rs",
     "old": "let built = match self.process_beacon_signals(&pass, final_round)? {",
     "new": "let built = match self\n            .process_beacon_signals(&pass, final_round)\n            .unwrap_or(Tuples::Built(Vec::new()))\n        {"
    }
   ],
   "tests": [
-   "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-   "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
-   "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data"
+   "resolver::tests::versions::unknown_signal_hash_raises_missing_update_data",
+   "resolver::tests::beacon_scan::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+   "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data"
   ]
  },
  {
   "row": "terminology.md:must-not-complete-resolution-if-data-missing",
   "label": "c",
-  "desc": "`src/resolver.rs` `process_beacon_signals`: a signal whose update is missing is skipped and the walk goes on (`continue` instead of `return Err(e)`; skipped, not refused)",
+  "desc": "`src/resolver/content.rs` `process_beacon_signals`: a signal whose update is missing is skipped and the walk goes on (`continue` instead of `return Err(e)`; skipped, not refused)",
   "edits": [
    {
-    "file": "src/resolver.rs",
+    "file": "src/resolver/content.rs",
     "old": "                Err(e) if second_round.is_empty() => return Err(e),",
     "new": "                Err(_) if second_round.is_empty() => continue,"
    }
   ],
   "tests": [
-   "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-   "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
-   "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data"
+   "resolver::tests::versions::unknown_signal_hash_raises_missing_update_data",
+   "resolver::tests::beacon_scan::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+   "resolver::tests::rotation::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data"
   ]
  },
  {
@@ -789,9 +789,9 @@
   ],
   "tests": [
    "update::tests::confirm_duplicate_in_range_mismatch_is_late_publishing",
-   "resolver::tests::minted_fork_raises_late_publishing",
-   "resolver::tests::a_conflicting_announcement_at_the_introducing_height_is_late_publishing",
-   "resolver::tests::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing"
+   "resolver::tests::minted::minted_fork_raises_late_publishing",
+   "resolver::tests::rotation::a_conflicting_announcement_at_the_introducing_height_is_late_publishing",
+   "resolver::tests::deactivation::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing"
   ]
  },
  {

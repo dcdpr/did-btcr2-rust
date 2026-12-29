@@ -45,9 +45,6 @@
 //! [`network_base_url`] and the core crate's
 //! [trust section](did_btcr2#trust-in-the-chain-data-and-content-sources)).
 
-#![forbid(unsafe_code)]
-#![deny(missing_docs)]
-
 mod client;
 mod content;
 mod error;

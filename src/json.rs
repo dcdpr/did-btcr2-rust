@@ -25,7 +25,6 @@
 //! the first repeat inside one subtree and the first outside it, so the
 //! answer does not depend on the order of an object's members (RFC 8259 §4:
 //! they are unordered).
-#![warn(clippy::unwrap_used)]
 
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use std::collections::HashSet;

@@ -1,7 +1,7 @@
 [package]
 name = "chain-capture"
 version = "0.1.0"
-edition = "2024"
+edition.workspace = true
 rust-version.workspace = true
 publish = false
 
@@ -9,37 +9,40 @@ publish = false
 name = "chain-capture"
 path = "src/main.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
-did-btcr2 = { path = "../.." }
-did-btcr2-client = { path = "../did-btcr2-client" }
-onlyargs = "0.2"
-onlyerror = "0.1"
-error-iter = "0.4"
-http = "1"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sha2 = "0.10"
+did-btcr2.workspace = true
+did-btcr2-client.workspace = true
+onlyargs.workspace = true
+onlyerror.workspace = true
+error-iter.workspace = true
+http.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
 # No `rand` feature: this tool generates no key. The minting key is supplied by
 # the operator via --key-file and produced outside both repositories (see
 # RUNBOOK.md), so enabling secp256k1's key-generation surface here would be a
 # misleading signal about where this tool's keys come from.
-secp256k1 = "0.27"
-hex = "0.4"
-base64 = "0.22"
-esploda = "0.2"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+secp256k1.workspace = true
+hex.workspace = true
+base64.workspace = true
+esploda.workspace = true
+chrono.workspace = true
 
 [dev-dependencies]
 # The core's SMT test tree, which builds the SMT Proofs of the scratch sets the
 # CAS derivation tests write.
-did-btcr2 = { path = "../..", features = ["test-support"] }
+did-btcr2 = { workspace = true, features = ["test-support"] }
 # Applying a scenario's own patch to the document it is built for, so the tests
 # prove the RFC-6902 paths exist rather than only that the patch parses. The
 # tool itself never applies a patch — the core crate does that inside the
 # resolver — so this is a test-only dependency.
-json-patch = "4"
+json-patch.workspace = true
 # The loopback server of the bounded-read tests (already locked through the HTTP
 # binding).
-tiny_http = "0.12"
+tiny_http.workspace = true
 # A gzip body that decodes past the read bound (already locked through ureq).
-flate2 = "1"
+flate2.workspace = true

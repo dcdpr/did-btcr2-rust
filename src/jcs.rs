@@ -12,7 +12,6 @@
 //!
 //! Input is a parsed `serde_json::Value`, never an arbitrary `Serialize`
 //! type: every hash is over parsed JSON, so one JSON text has one hash.
-#![warn(clippy::unwrap_used)]
 
 use crate::identifier::Sha256Hash;
 use serde_json::{Number, Value};

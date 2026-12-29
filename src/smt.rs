@@ -5,7 +5,6 @@
 //! Parsing checks structure and base64url form only; the lengths of the
 //! decoded bytes are checked by verification
 //! (did-btcr2/src/algorithms.md:175-181).
-#![warn(clippy::unwrap_used)]
 
 use crate::identifier::{
     Did, SHA256_HASH_LEN, Sha256Hash, decode_base64url, is_only_non_zero_pad_bits,

@@ -1,7 +1,7 @@
 [package]
 name = "did-btcr2-cli"
 version = "0.1.0"
-edition = "2024"
+edition.workspace = true
 rust-version.workspace = true
 publish = false
 
@@ -12,25 +12,28 @@ path = "src/main.rs"
 # target/doc/did_btcr2/, and two rustdoc processes race on the same files.
 doc = false
 
+[lints]
+workspace = true
+
 [dependencies]
-did-btcr2 = { path = "../.." }
-did-btcr2-client = { path = "../did-btcr2-client" }
-onlyargs = "0.2"
-onlyerror = "0.1"
-error-iter = "0.4"
-ureq = { version = "3", features = ["json"] }
+did-btcr2.workspace = true
+did-btcr2-client.workspace = true
+onlyargs.workspace = true
+onlyerror.workspace = true
+error-iter.workspace = true
+ureq = { workspace = true, features = ["json"] }
 # `Serialize::serialize` drives serde_json's serializer with the CLI's own
 # formatter, which escapes terminal controls in the JSON it prints.
-serde = "1"
-serde_json = "1"
-secp256k1 = { version = "0.27", features = ["rand"] }
-hex = "0.4"
-esploda = "0.2"
+serde.workspace = true
+serde_json.workspace = true
+secp256k1 = { workspace = true, features = ["rand"] }
+hex.workspace = true
+esploda.workspace = true
 
 [dev-dependencies]
 # A loopback fake Esplora and IPFS gateway for the tests of the built binary;
 # already locked through the HTTP binding.
-tiny_http = "0.12"
+tiny_http.workspace = true
 # The core's SMT test tree, which mints the SMT Proof of the --sidecar-out test
 # for a DID with an SMT beacon signal.
-did-btcr2 = { path = "../..", features = ["test-support"] }
+did-btcr2 = { workspace = true, features = ["test-support"] }

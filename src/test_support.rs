@@ -4,13 +4,12 @@
 //! Not public API and outside semver. The module is compiled only under
 //! `cfg(test)` or the `test-support` feature, and it is hidden from the docs.
 //! A workspace member turns the feature on only from its `[dev-dependencies]`
-//! (`did-btcr2 = { path = "../..", features = ["test-support"] }`); the test
+//! (`did-btcr2 = { workspace = true, features = ["test-support"] }`); the test
 //! `no_workspace_member_turns_on_test_support_outside_its_dev_dependencies`
 //! below fails when any other manifest path turns it on.
 //!
 //! Code here is library code when the feature is on, so the clippy exemptions
 //! for tests do not apply to it: it uses `expect`, never `unwrap`.
-#![warn(clippy::unwrap_used)]
 
 /// The SMT test tree and proof builder.
 pub mod smt;

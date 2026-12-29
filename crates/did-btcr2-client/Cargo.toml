@@ -1,29 +1,32 @@
 [package]
 name = "did-btcr2-client"
 version = "0.1.0"
-edition = "2024"
+edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
-did-btcr2 = { path = "../.." }
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-esploda = "0.2"
-ureq = { version = "3", features = ["json"] }
-http = "1"
-secp256k1 = "0.27"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-json-patch = "4"
-onlyerror = "0.1"
-sha2 = "0.10"
+did-btcr2.workspace = true
+chrono.workspace = true
+esploda.workspace = true
+ureq = { workspace = true, features = ["json"] }
+http.workspace = true
+secp256k1.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+json-patch.workspace = true
+onlyerror.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
-bitcoin = "0.30"
-hex = "0.4"
+bitcoin.workspace = true
+hex.workspace = true
 # Loopback fake Esplora and IPFS gateway (already locked through the HTTP
 # binding).
-tiny_http = "0.12"
+tiny_http.workspace = true
 # A gzip body that decodes past the gateway's bound (already locked through
 # ureq).
-flate2 = "1"
+flate2.workspace = true
