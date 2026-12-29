@@ -488,8 +488,8 @@
   "edits": [
    {
     "file": "src/cryptosuite.rs",
-    "old": "if let Some(context) = unsecured_update.as_ref()[\"@context\"].as_array() {",
-    "new": "if let Some(context) = unsecured_update.as_ref()[\"@context\"].as_array().filter(|_| false) {"
+    "old": "inner.context = match unsecured_update.as_ref().get(\"@context\") {",
+    "new": "inner.context = match unsecured_update.as_ref().get(\"@context\").filter(|_| false) {"
    }
   ],
   "tests": [
@@ -556,8 +556,8 @@
    },
    {
     "file": "src/cryptosuite.rs",
-    "old": "                if context.len() != update.proof.inner.context.len() {",
-    "new": "                if false && context.len() != update.proof.inner.context.len() {"
+    "old": "                if context.len() != proof_context.len() {",
+    "new": "                if false && context.len() != proof_context.len() {"
    },
    {
     "file": "src/cryptosuite.rs",

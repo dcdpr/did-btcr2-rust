@@ -189,6 +189,29 @@ fn apply_update_rejects_proof_context_mismatch() {
     }
 }
 
+/// resolve.md "Check update.proof": a proof without an `@context` does not
+/// have the pinned array. The update parses, and `apply_update` refuses it as
+/// `INVALID_DID_UPDATE`.
+#[test]
+fn apply_update_refuses_a_proof_without_context() {
+    let (did, vm_id, _initial, document) = source_documents();
+    let version = NonZeroU64::new(2).expect("2 is non-zero");
+    let update = document
+        .construct_signed_update(benign_patch(), version, &vm_id, source_secret_key())
+        .expect("construction of the signed update must succeed");
+
+    let mut json = update.as_ref().clone();
+    json["proof"]
+        .as_object_mut()
+        .expect("a proof is an object")
+        .remove("@context")
+        .expect("the proof has an @context");
+    assert_eq!(
+        invalid_did_update_detail(apply_mutated(&did, json)),
+        "update proof @context is not the pinned BTCR2 Unsigned Update context array"
+    );
+}
+
 /// A validly signed update whose proof carries the given `created` /
 /// `expires`, applied to a fresh initial document against `block`.
 fn apply_with_times(

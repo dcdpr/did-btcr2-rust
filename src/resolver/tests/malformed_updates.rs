@@ -258,6 +258,36 @@ fn a_malformed_update_fails_only_the_step_that_uses_it() {
     });
 }
 
+/// An announced update whose proof lacks `capabilityAction`
+/// (did-btcr2/src/data-structures.md:221) is INVALID_DID_UPDATE because the
+/// member is missing, not because of a value read in its place.
+#[test]
+fn an_announced_update_whose_proof_lacks_capability_action_is_invalid_did_update() {
+    let (initial, v2, _v3) = chained_two_updates();
+    let mut json = v2.json.clone();
+    json["proof"]
+        .as_object_mut()
+        .expect("a proof is an object")
+        .remove("capabilityAction")
+        .expect("the proof has a capabilityAction");
+    for origin in [Origin::Sidecar, Origin::Content] {
+        let label = format!("{origin:?}");
+        let signals = [(0, &json, 100)];
+        let (result, _) = resolve_with_last_update_from(origin, &initial, test_options(), &signals);
+        let err = result.expect_err(&label);
+        assert_refused_when_applied(&json, &err, &label);
+        let cause = std::error::Error::source(&err).expect("the parser's refusal is the source");
+        let cause = std::iter::successors(Some(cause), |cause| cause.source())
+            .last()
+            .expect("the chain holds the source");
+        assert_eq!(
+            cause.to_string(),
+            "missing field `capabilityAction`",
+            "{label}"
+        );
+    }
+}
+
 /// Announced by a beacon an earlier update removed (resolve.md:196), the
 /// update is ignored: the DID resolves as without it. Announced by a
 /// beacon the document still declares, the same update is refused.

@@ -528,7 +528,7 @@ pub(crate) fn hand_signed_update_with(
         challenge: None,
         previous_proof: None,
         nonce: None,
-        context: vec![],
+        context: None,
         capability,
         capability_action: "Write".to_string(),
         invocation_target: None,

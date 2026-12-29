@@ -422,6 +422,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   verify the update's proof, by the verifier resolution uses, before they return
   the update. A proof that does not verify is `INVALID_DID_UPDATE`, so a faulty
   signature cannot reach a beacon.
+- `did-btcr2`: a signed update whose proof lacks `@context` is refused when it is
+  applied rather than when it is parsed, with the same code,
+  `INVALID_DID_UPDATE`. A proof `@context` that is `null`, or is not an array of
+  strings, still does not parse.
 - **Breaking:** `did-btcr2`: a proof that invokes an ambiguous verification
   method id is `INVALID_DID_UPDATE`, on resolution and on construction; the
   first match was used. An id is ambiguous when the methods that

@@ -1407,6 +1407,47 @@ mod tests {
         }
     }
 
+    /// `capabilityAction` is a required member of an update's proof
+    /// (did-btcr2/src/data-structures.md:221), so an update without it does not
+    /// parse. The cause names the member.
+    #[test]
+    fn an_update_whose_proof_lacks_capability_action_is_invalid_did_update() {
+        let mut bad = valid_update_value();
+        bad["proof"]
+            .as_object_mut()
+            .expect("a proof is a JSON object")
+            .remove("capabilityAction")
+            .expect("the proof has a capabilityAction");
+        let err = Update::from_json_value(bad).expect_err("capabilityAction is required");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        match update_cause(&err) {
+            Error::Json(e) => assert_eq!(e.to_string(), "missing field `capabilityAction`"),
+            other => panic!("expected Json, got {other:?}"),
+        }
+    }
+
+    /// A proof whose `@context` is `null` does not have an absent one: the
+    /// update does not parse. Without the member it does, and applying it is
+    /// refused.
+    #[test]
+    fn an_update_whose_proof_context_is_null_is_invalid_did_update() {
+        let mut json = valid_update_value();
+        json["proof"]["@context"] = Value::Null;
+        let err = Update::from_json_value(json.clone()).expect_err("null is not an array");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        match update_cause(&err) {
+            Error::Json(e) => assert_eq!(e.to_string(), "invalid type: null, expected a sequence"),
+            other => panic!("expected Json, got {other:?}"),
+        }
+
+        json["proof"]
+            .as_object_mut()
+            .expect("a proof is a JSON object")
+            .remove("@context");
+        let update = Update::from_json_value(json).expect("an absent @context parses");
+        assert_eq!(update.proof.inner.context, None);
+    }
+
     /// `patch` absent — `json["patch"]` is `Null`, and `serde_json::from_value`
     /// into the typed `Patch` fails -> `Error::Json` (same mechanism as proof).
     #[test]
