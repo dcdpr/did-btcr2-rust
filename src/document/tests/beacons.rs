@@ -160,8 +160,8 @@ fn beacon_declared<'d>(document: &'d Document, declared: &str) -> &'d crate::bea
 /// A `ServiceId` is compared, hashed and printed in the form resolved
 /// against the DID of the document that declared it, and written back in
 /// the form the document declared: `#rel` from one DID's document is not
-/// `#rel` from another's, and `#dup` and `<did>#dup` in one document name
-/// the same service.
+/// `#rel` from another's, and `#dup` in one document and `<did>#dup` in
+/// another of the same DID name the same service.
 #[test]
 fn service_ids_compare_their_resolved_form() {
     use std::collections::HashSet;
@@ -189,9 +189,10 @@ fn service_ids_compare_their_resolved_form() {
     assert_eq!(distinct.len(), 2);
 
     let full = format!("{}#dup", did.encode());
-    let (_, with_both) = generated_document_with_services(7, &["#dup", &full]);
-    let relative = beacon_declared(&with_both, "#dup");
-    let absolute = beacon_declared(&with_both, &full);
+    let (_, with_relative) = generated_document_with_services(7, &["#dup"]);
+    let (_, with_absolute) = generated_document_with_services(7, &[&full]);
+    let relative = beacon_declared(&with_relative, "#dup");
+    let absolute = beacon_declared(&with_absolute, &full);
     assert_ne!(relative.id().as_str(), absolute.id().as_str());
     assert_eq!(relative.id(), absolute.id());
     let same: HashSet<&crate::beacon::ServiceId> =
@@ -218,12 +219,12 @@ fn service_ids_compare_their_resolved_form() {
 }
 
 /// `Document::beacons_with_id` resolves the requested id against the
-/// document's DID before comparing, matches exactly otherwise, and yields
-/// every service declaring the id.
+/// document's DID before comparing and matches exactly otherwise. An id names
+/// at most one service of a document.
 #[test]
 fn beacons_with_id_resolves_the_request_against_the_document_did() {
     let https = "https://example.com/beacon";
-    let (did, document) = generated_document_with_services(7, &["#rel", "#dup", "#dup", https]);
+    let (did, document) = generated_document_with_services(7, &["#rel", "#dup", https]);
     let (did2, _) = generated_document_with_services(8, &[]);
     let ids = |requested: &str| -> Vec<String> {
         document
@@ -237,6 +238,7 @@ fn beacons_with_id_resolves_the_request_against_the_document_did() {
     assert_eq!(ids(&p2wpkh), [p2wpkh.as_str()]);
     assert_eq!(ids("#rel"), ["#rel"]);
     assert_eq!(ids(&format!("{}#rel", did.encode())), ["#rel"]);
+    assert_eq!(ids("#dup"), ["#dup"]);
     assert_eq!(ids(https), [https]);
 
     for nothing in [
@@ -250,6 +252,4 @@ fn beacons_with_id_resolves_the_request_against_the_document_did() {
             "{nothing} names no service of the document"
         );
     }
-
-    assert_eq!(document.beacons_with_id("#dup").count(), 2);
 }

@@ -3056,13 +3056,11 @@ mod tests {
     }
 
     /// A service id names a service by its fragment or its full DID URL,
-    /// exactly otherwise; a duplicated id is refused, listed once for each
-    /// service declaring it, not resolved to the first one.
+    /// exactly otherwise.
     #[test]
     fn select_beacon_matches_a_service_id_by_fragment_or_full_url() {
         let (did, doc) = created_document_with(|services| {
             let endpoint = services[1]["serviceEndpoint"].clone();
-            services.push(singleton_service("#dup", &endpoint));
             services.push(singleton_service("#dup", &endpoint));
         });
         let p2tr = format!("{}#initialP2TR", did.encode());
@@ -3081,51 +3079,45 @@ mod tests {
 
         let dup = format!("{}#dup", did.encode());
         for value in ["#dup", dup.as_str()] {
-            match select_beacon(&doc, Some(value)) {
-                Err(CliRunError::AmbiguousBeacon { requested, ids }) => {
-                    assert_eq!(requested, BeaconRequest::Given(value.to_string()));
-                    assert_eq!(ids, format!(r#""{dup}", "{dup}""#));
-                }
-                other => panic!("two services named #dup must be refused, got {other:?}"),
-            }
+            assert_eq!(selected_id(&doc, Some(value)), "#dup", "{value}");
         }
     }
 
-    /// Every match of a value naming more than one beacon is listed, once per
-    /// service, whether or not the ids repeat, and the refusal advises no
-    /// value: when the document declares an id more than once, that id names
-    /// none of its beacons. An id spelled relative and absolute is one id. An
-    /// id declared once still selects its beacon.
+    /// Every match of a value naming more than one beacon is listed, resolved
+    /// and in document order, and the refusal advises no value. Each listed id
+    /// selects its own beacon, whether the document spells it relative or in
+    /// full.
     #[test]
     fn select_beacon_lists_every_match_and_advises_no_value() {
         let (did, shared) = created_document_with(|services| {
             let p2wpkh = services.remove(1);
-            let full = p2wpkh["id"]
+            let two = p2wpkh["id"]
                 .as_str()
                 .expect("a string id")
-                .replace("#initialP2WPKH", "#dup");
-            services.push(singleton_service("#dup", &p2wpkh["serviceEndpoint"]));
-            services.push(singleton_service(&full, &p2wpkh["serviceEndpoint"]));
+                .replace("#initialP2WPKH", "#two");
+            services.push(singleton_service("#one", &p2wpkh["serviceEndpoint"]));
+            services.push(singleton_service(&two, &p2wpkh["serviceEndpoint"]));
         });
-        let dup = format!("{}#dup", did.encode());
-        let twice = format!(r#""{dup}", "{dup}""#);
+        let id = |fragment: &str| format!("{}{fragment}", did.encode());
+        let (one, two) = (id("#one"), id("#two"));
 
-        let omitted = select_beacon(&shared, None).expect_err("two P2WPKH beacons, one id");
+        let omitted = select_beacon(&shared, None).expect_err("two P2WPKH beacons");
         assert_eq!(
             omitted.to_string(),
-            format!("--beacon \"P2WPKH\" (the default) matches more than one beacon: {twice}")
+            format!(
+                r#"--beacon "P2WPKH" (the default) matches more than one beacon: "{one}", "{two}""#
+            )
         );
-        let by_id = select_beacon(&shared, Some(&dup)).expect_err("the id names two beacons");
-        assert!(
-            matches!(&by_id, CliRunError::AmbiguousBeacon { ids, .. } if ids == &twice),
-            "{by_id:?}"
-        );
+        for (fragment, full, declared) in [("#one", &one, "#one"), ("#two", &two, &two)] {
+            for value in [fragment, full] {
+                assert_eq!(selected_id(&shared, Some(value)), declared, "{value}");
+            }
+        }
 
-        let id = |fragment: &str| format!("{}{fragment}", did.encode());
         let p2wpkh = id("#initialP2WPKH");
         let (_, pairs) = created_document_with(|services| {
             let endpoint = services[1]["serviceEndpoint"].clone();
-            for id in ["#a", "#a", "#b", "#b"] {
+            for id in ["#a", "#b", "#c"] {
                 services.push(singleton_service(id, &endpoint));
             }
         });
@@ -3133,39 +3125,18 @@ mod tests {
             Err(CliRunError::AmbiguousBeacon { ids, .. }) => assert_eq!(
                 ids,
                 format!(
-                    r#""{p2wpkh}", "{a}", "{a}", "{b}", "{b}""#,
+                    r#""{p2wpkh}", "{a}", "{b}", "{c}""#,
                     a = id("#a"),
                     b = id("#b"),
+                    c = id("#c"),
                 )
             ),
-            other => {
-                panic!("five P2WPKH beacons, three ids: expected AmbiguousBeacon, got {other:?}")
-            }
+            other => panic!("four P2WPKH beacons: expected AmbiguousBeacon, got {other:?}"),
         }
-        for fragment in ["#a", "#b"] {
-            assert!(
-                matches!(
-                    select_beacon(&pairs, Some(fragment)),
-                    Err(CliRunError::AmbiguousBeacon { .. })
-                ),
-                "{fragment} is declared twice"
-            );
+        for fragment in ["#a", "#b", "#c"] {
+            assert_eq!(selected_id(&pairs, Some(fragment)), fragment);
         }
-
-        let (_, mixed) = created_document_with(|services| {
-            let endpoint = services[1]["serviceEndpoint"].clone();
-            services.push(singleton_service("#dup", &endpoint));
-            services.push(singleton_service("#dup", &endpoint));
-        });
-        match select_beacon(&mixed, None) {
-            Err(CliRunError::AmbiguousBeacon { ids, .. }) => {
-                assert_eq!(ids, format!(r#""{p2wpkh}", {twice}"#));
-            }
-            other => {
-                panic!("three P2WPKH beacons, two ids: expected AmbiguousBeacon, got {other:?}")
-            }
-        }
-        assert_eq!(selected_id(&mixed, Some(&p2wpkh)), p2wpkh);
+        assert_eq!(selected_id(&pairs, Some(&p2wpkh)), p2wpkh);
     }
 
     /// The `--beacon` value and the document's service ids reach the
@@ -3176,32 +3147,25 @@ mod tests {
         let (did, doc) = created_document_with(|services| {
             let endpoint = services[1]["serviceEndpoint"].clone();
             services.push(singleton_service("#a\u{1b}[2J", &endpoint));
-            services.push(singleton_service("#a\u{1b}[2J", &endpoint));
+            services.push(singleton_service("#b\u{202e}", &endpoint));
         });
 
-        let nothing = select_beacon(&doc, Some("#x\ny")).expect_err("no such id");
-        assert_eq!(
-            nothing.to_string(),
-            r##"no beacon in the resolved document matches --beacon "#x\ny""##
-        );
+        for (value, escaped) in [("#x\ny", r"#x\ny"), ("#x\u{1b}[2J", r"#x\u{1b}[2J")] {
+            let nothing = select_beacon(&doc, Some(value)).expect_err("no such id");
+            assert_eq!(
+                nothing.to_string(),
+                format!(r#"no beacon in the resolved document matches --beacon "{escaped}""#)
+            );
+        }
 
-        let dup = select_beacon(&doc, Some("#a\u{1b}[2J")).expect_err("declared twice");
+        let ambiguous = select_beacon(&doc, None).expect_err("three P2WPKH beacons");
         assert_eq!(
-            dup.to_string(),
+            ambiguous.to_string(),
             format!(
-                r##"--beacon "#a\u{{1b}}[2J" matches more than one beacon: "{did}#a\u{{1b}}[2J", "{did}#a\u{{1b}}[2J""##,
+                r##"--beacon "P2WPKH" (the default) matches more than one beacon: "{did}#initialP2WPKH", "{did}#a\u{{1b}}[2J", "{did}#b\u{{202e}}""##,
                 did = did.encode()
             )
         );
-
-        let (_, mixed) = created_document_with(|services| {
-            let endpoint = services[1]["serviceEndpoint"].clone();
-            services.push(singleton_service("#b\u{202e}", &endpoint));
-        });
-        let ambiguous = select_beacon(&mixed, None).expect_err("two P2WPKH beacons");
-        let message = ambiguous.to_string();
-        assert!(message.contains(r#"#b\u{202e}""#), "{message}");
-        assert!(!message.contains('\u{202e}'), "{message}");
     }
 
     #[test]
