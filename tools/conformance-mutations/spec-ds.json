@@ -316,7 +316,8 @@
    }
   ],
   "tests": [
-   "document::tests::verification_methods::apply_update_resolves_relative_did_url"
+   "document::tests::verification_methods::apply_update_resolves_relative_did_url",
+   "document::tests::repeated_items::an_update_whose_entries_are_equal_only_after_resolution_is_invalid_did_update"
   ]
  },
  {
@@ -336,7 +337,24 @@
    }
   ],
   "tests": [
-   "document::tests::verification_methods::apply_update_resolves_relative_did_url"
+   "document::tests::verification_methods::apply_update_resolves_relative_did_url",
+   "document::tests::repeated_items::an_update_whose_entries_are_equal_only_after_resolution_is_invalid_did_update"
+  ]
+ },
+ {
+  "row": "data-structures.md:relative-did-url-resolved-against-id",
+  "label": "c",
+  "desc": "`src/document/fields.rs` `check_repeated_items`: a reference is compared as written, not resolved against the document `id`",
+  "edits": [
+   {
+    "file": "src/document/fields.rs",
+    "old": "SetItem::Reference(id.resolve_reference(reference))",
+    "new": "SetItem::Reference(reference.clone())"
+   }
+  ],
+  "tests": [
+   "document::tests::verification_methods::apply_update_resolves_relative_did_url",
+   "document::tests::repeated_items::an_update_whose_entries_are_equal_only_after_resolution_is_invalid_did_update"
   ]
  },
  {
@@ -400,7 +418,9 @@
    }
   ],
   "tests": [
-   "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update"
+   "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
+   "document::tests::repeated_items::an_update_that_repeats_an_entry_is_invalid_did_update",
+   "document::tests::repeated_items::an_update_that_repeats_a_service_id_is_invalid_did_update"
   ]
  },
  {
@@ -415,7 +435,26 @@
    }
   ],
   "tests": [
-   "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update"
+   "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
+   "document::tests::repeated_items::an_update_that_repeats_an_entry_is_invalid_did_update",
+   "document::tests::repeated_items::an_update_that_repeats_a_service_id_is_invalid_did_update"
+  ]
+ },
+ {
+  "row": "data-structures.md:patch-result-conformant-doc",
+  "label": "c",
+  "desc": "`src/document/fields.rs` `DocumentFields::try_from`: the check for repeated entries and service ids is not called",
+  "edits": [
+   {
+    "file": "src/document/fields.rs",
+    "old": "        check_repeated_items(value, &id)?;",
+    "new": "        if false {\n            check_repeated_items(value, &id)?;\n        }"
+   }
+  ],
+  "tests": [
+   "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
+   "document::tests::repeated_items::an_update_that_repeats_an_entry_is_invalid_did_update",
+   "document::tests::repeated_items::an_update_that_repeats_a_service_id_is_invalid_did_update"
   ]
  },
  {
@@ -446,7 +485,8 @@
    }
   ],
   "tests": [
-   "resolver::tests::versions::source_hash_mismatch_raises_invalid_did_update"
+   "resolver::tests::versions::source_hash_mismatch_raises_invalid_did_update",
+   "document::tests::signed_updates::apply_update_refuses_an_update_made_for_another_document"
   ]
  },
  {
@@ -484,12 +524,17 @@
  {
   "row": "data-structures.md:data-integrity-config-properties",
   "label": "a",
-  "desc": "`src/cryptosuite.rs` `create_proof`: the update `@context` is not copied into the proof",
+  "desc": "`src/cryptosuite.rs` `create_proof`: the update `@context` is not copied into the proof; `verify_proof` accepts a proof without one, so construction returns the update",
   "edits": [
    {
     "file": "src/cryptosuite.rs",
     "old": "inner.context = match unsecured_update.as_ref().get(\"@context\") {",
     "new": "inner.context = match unsecured_update.as_ref().get(\"@context\").filter(|_| false) {"
+   },
+   {
+    "file": "src/cryptosuite.rs",
+    "old": "            (Some(Value::Array(_)), None) => {\n",
+    "new": "            (Some(Value::Array(_)), None) => {}\n            (Some(Value::Array(_)), None) => {\n"
    }
   ],
   "tests": [
@@ -547,7 +592,7 @@
  {
   "row": "data-structures.md:proof-context-equals-update-context",
   "label": "b",
-  "desc": "`src/update.rs` `ensure_pinned_context` and `src/cryptosuite.rs` `verify_proof`: every comparison of the proof `@context` with the update's removed (length, entries, pinned array)",
+  "desc": "`src/update.rs` `ensure_pinned_context` and `src/cryptosuite.rs` `verify_proof`: the pinned-array check of the proof `@context` and the comparison of its length and entries with the update's removed; the refusal of an `@context` that only one of the two has stays",
   "edits": [
    {
     "file": "src/update.rs",
@@ -582,7 +627,8 @@
   ],
   "tests": [
    "document::tests::update_format::data_integrity_config_shape",
-   "document::tests::update_proofs::apply_update_rejects_non_write_capability_action"
+   "document::tests::update_proofs::apply_update_rejects_non_write_capability_action",
+   "update::tests::an_update_whose_proof_lacks_capability_action_is_invalid_did_update"
   ]
  },
  {
@@ -598,7 +644,25 @@
   ],
   "tests": [
    "document::tests::update_format::data_integrity_config_shape",
-   "document::tests::update_proofs::apply_update_rejects_non_write_capability_action"
+   "document::tests::update_proofs::apply_update_rejects_non_write_capability_action",
+   "update::tests::an_update_whose_proof_lacks_capability_action_is_invalid_did_update"
+  ]
+ },
+ {
+  "row": "data-structures.md:capability-action-write",
+  "label": "c",
+  "desc": "`src/zcap/proof.rs` `ProofInner`: a missing `capabilityAction` reads as an empty string",
+  "edits": [
+   {
+    "file": "src/zcap/proof.rs",
+    "old": "    pub capability_action: String,",
+    "new": "    #[serde(default)]\n    pub capability_action: String,"
+   }
+  ],
+  "tests": [
+   "document::tests::update_format::data_integrity_config_shape",
+   "document::tests::update_proofs::apply_update_rejects_non_write_capability_action",
+   "update::tests::an_update_whose_proof_lacks_capability_action_is_invalid_did_update"
   ]
  },
  {
@@ -663,12 +727,17 @@
  {
   "row": "data-structures.md:proof-purpose-capability-invocation",
   "label": "d",
-  "desc": "`src/document/signed_update.rs` `construct_signed_update`: the proof is built with `proofPurpose` `assertionMethod`",
+  "desc": "`src/document/signed_update.rs` `construct_signed_update`: the proof is built with `proofPurpose` `assertionMethod`, and `assemble_signed_update` verifies it for that purpose, so construction returns the update",
   "edits": [
    {
     "file": "src/document/signed_update.rs",
     "old": "            proof_purpose: ProofPurpose::CapabilityInvocation,\n            verification_method: absolutize_did_url(verification_method_id, &self.fields.id),",
     "new": "            proof_purpose: ProofPurpose::AssertionMethod,\n            verification_method: absolutize_did_url(verification_method_id, &self.fields.id),"
+   },
+   {
+    "file": "src/document/signed_update.rs",
+    "old": "    let purpose = ProofPurpose::CapabilityInvocation;",
+    "new": "    let purpose = ProofPurpose::AssertionMethod;"
    }
   ],
   "tests": [
@@ -698,12 +767,17 @@
  {
   "row": "data-structures.md:proof-value-detached-schnorr",
   "label": "b",
-  "desc": "`src/cryptosuite.rs` `multibase_encode`: the proofValue base is `Base58Flickr`",
+  "desc": "`src/cryptosuite.rs` `multibase_encode`: the proofValue base is `Base58Flickr`; `multibase_decode` accepts any base, so construction returns the update",
   "edits": [
    {
     "file": "src/cryptosuite.rs",
     "old": "    ProofValue(encode(Base::Base58Btc, signature.as_ref()))",
     "new": "    ProofValue(encode(Base::Base58Flickr, signature.as_ref()))"
+   },
+   {
+    "file": "src/cryptosuite.rs",
+    "old": "    if base != Base::Base58Btc {",
+    "new": "    if false && base != Base::Base58Btc {"
    }
   ],
   "tests": [

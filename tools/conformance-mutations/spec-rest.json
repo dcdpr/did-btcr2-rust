@@ -464,7 +464,8 @@
   "tests": [
    "document::tests::verification_methods::apply_update_accepts_embedded_capability_invocation",
    "document::tests::signed_updates::apply_update_rejects_vm_not_in_capability_invocation",
-   "document::tests::verification_methods::apply_update_rejects_embedded_object_with_foreign_id"
+   "document::tests::verification_methods::apply_update_rejects_embedded_object_with_foreign_id",
+   "document::tests::ambiguous_methods::an_embedded_method_is_invoked_by_its_own_key"
   ]
  },
  {
@@ -481,7 +482,26 @@
   "tests": [
    "document::tests::verification_methods::apply_update_accepts_embedded_capability_invocation",
    "document::tests::signed_updates::apply_update_rejects_vm_not_in_capability_invocation",
-   "document::tests::verification_methods::apply_update_rejects_embedded_object_with_foreign_id"
+   "document::tests::verification_methods::apply_update_rejects_embedded_object_with_foreign_id",
+   "document::tests::ambiguous_methods::an_embedded_method_is_invoked_by_its_own_key"
+  ]
+ },
+ {
+  "row": "resolve.md:capability-invocation-entry-identifies-proof-vm",
+  "label": "c",
+  "desc": "`src/document/signed_update.rs` `invocations`: an embedded method takes the key of the `verificationMethod` entry with its id, when there is one",
+  "edits": [
+   {
+    "file": "src/document/signed_update.rs",
+    "old": "                    (resolve(&method.id), Invocation::Method(method.into()))",
+    "new": "                    let id = resolve(&method.id);\n                    let own = Invocation::Method(method.into());\n                    let found = methods.get(&id).copied().unwrap_or(own);\n                    (id, found)"
+   }
+  ],
+  "tests": [
+   "document::tests::verification_methods::apply_update_accepts_embedded_capability_invocation",
+   "document::tests::signed_updates::apply_update_rejects_vm_not_in_capability_invocation",
+   "document::tests::verification_methods::apply_update_rejects_embedded_object_with_foreign_id",
+   "document::tests::ambiguous_methods::an_embedded_method_is_invoked_by_its_own_key"
   ]
  },
  {

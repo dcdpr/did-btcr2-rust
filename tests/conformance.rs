@@ -1218,11 +1218,21 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "verification method references in this document may be relative did urls. did co",
+        // A relative reference finds its method, and an entry written once
+        // relative and once in full is one entry, repeated.
         status: Status::Covered {
             tests: &[
                 "document::tests::verification_methods::apply_update_resolves_relative_did_url",
+                "document::tests::repeated_items::an_update_whose_entries_are_equal_only_after_resolution_is_invalid_did_update",
             ],
-            rejection: Rejection::NotARejection,
+            rejection: Rejection::Rejects {
+                errors: &[(
+                    "ErrorCode::InvalidDidUpdate",
+                    &[
+                        "document::tests::repeated_items::an_update_whose_entries_are_equal_only_after_resolution_is_invalid_did_update",
+                    ],
+                )],
+            },
         },
     },
     ConformanceRow {
@@ -1268,16 +1278,23 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "result of applying the patch must be a conformant did document according to the",
         // A patch whose result is not a conformant document, signed by hand so
         // resolution sees it: it adds an embedded verification method without a
-        // string `type` or `controller`.
+        // string `type` or `controller`, it repeats an entry of
+        // `verificationMethod` or of a verification relationship (DID Core 1.1
+        // defines each as a set), or it repeats a service id (forbidden by
+        // Controlled Identifiers 1.0, section 2.1.4).
         status: Status::Covered {
             tests: &[
                 "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
+                "document::tests::repeated_items::an_update_that_repeats_an_entry_is_invalid_did_update",
+                "document::tests::repeated_items::an_update_that_repeats_a_service_id_is_invalid_did_update",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
                     &[
                         "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
+                        "document::tests::repeated_items::an_update_that_repeats_an_entry_is_invalid_did_update",
+                        "document::tests::repeated_items::an_update_that_repeats_a_service_id_is_invalid_did_update",
                     ],
                 )],
             },
@@ -1314,11 +1331,17 @@ const CURATED: &[ConformanceRow] = &[
         keyword: "MUST",
         prefix: "- `sourcehash`: sha-256 hash of the did document that the patch must be applied",
         status: Status::Covered {
-            tests: &["resolver::tests::versions::source_hash_mismatch_raises_invalid_did_update"],
+            tests: &[
+                "resolver::tests::versions::source_hash_mismatch_raises_invalid_did_update",
+                "document::tests::signed_updates::apply_update_refuses_an_update_made_for_another_document",
+            ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
-                    &["resolver::tests::versions::source_hash_mismatch_raises_invalid_did_update"],
+                    &[
+                        "resolver::tests::versions::source_hash_mismatch_raises_invalid_did_update",
+                        "document::tests::signed_updates::apply_update_refuses_an_update_made_for_another_document",
+                    ],
                 )],
             },
         },
@@ -1387,12 +1410,14 @@ const CURATED: &[ConformanceRow] = &[
             tests: &[
                 "document::tests::update_format::data_integrity_config_shape",
                 "document::tests::update_proofs::apply_update_rejects_non_write_capability_action",
+                "update::tests::an_update_whose_proof_lacks_capability_action_is_invalid_did_update",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
                     &[
                         "document::tests::update_proofs::apply_update_rejects_non_write_capability_action",
+                        "update::tests::an_update_whose_proof_lacks_capability_action_is_invalid_did_update",
                     ],
                 )],
             },
@@ -2248,6 +2273,7 @@ const CURATED: &[ConformanceRow] = &[
                 "document::tests::verification_methods::apply_update_accepts_embedded_capability_invocation",
                 "document::tests::signed_updates::apply_update_rejects_vm_not_in_capability_invocation",
                 "document::tests::verification_methods::apply_update_rejects_embedded_object_with_foreign_id",
+                "document::tests::ambiguous_methods::an_embedded_method_is_invoked_by_its_own_key",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
@@ -2787,6 +2813,18 @@ fn render_matrix() -> String {
          while no crate in the build turns on serde_json's `arbitrary_precision` feature: with it\n  \
          the sidecar is read, and no signal can name such an entry. An update or a CAS Announcement\n  \
          fetched by its hash is `INVALID_DID_UPDATE` for the same faults.\n\n",
+    );
+
+    out.push_str(
+        "The specification does not say which method a proof invokes when several methods share its\n\
+         `verificationMethod` id (resolve.md:262-264 speaks of one entry and one method). What the crate\n\
+         does then is its own reading, which no requirement states, so no row cites it. The matches are the\n\
+         `capabilityInvocation` entries with the id: an embedded method for itself, a reference for every\n\
+         `verificationMethod` entry with the id. When they agree in `type`, `controller` and\n\
+         `publicKeyMultibase`, the crate uses them as one method. When they differ, or when a reference finds\n\
+         no method beside an embedded one, it refuses the proof as `INVALID_DID_UPDATE`. As a policy of its\n\
+         own, it also does not construct an update or create an x1 DID that introduces such an id, or two\n\
+         different methods with one id; it still resolves a document that has them.\n\n",
     );
 
     // Matrix table
