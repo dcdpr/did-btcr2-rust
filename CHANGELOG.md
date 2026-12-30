@@ -1384,8 +1384,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `did-btcr2`: when a dependent enables serde_json's `arbitrary_precision`
   feature, a number with no finite double value (such as `1e400`) in a signed
   update, sidecar data or a DID document is refused as not I-JSON
-  (`INVALID_DID_UPDATE` or `INVALID_DID_DOCUMENT`)
-  instead of panicking when it is hashed.
+  (`INVALID_DID_UPDATE`, `INVALID_DID_DOCUMENT`, or `INVALID_OPTIONS` for a
+  sidecar `genesisDocument`) instead of panicking when it is hashed.
+  `limits::jcs_len` and `limits::check_document` measure such a number by its
+  literal.
 - `did-btcr2`: an update whose JSON Patch carries an operation that is not a
   JSON object is refused as `INVALID_DID_UPDATE`, whose source, a
   `PatchShapeError`, names its index. The JSON Patch parser also read

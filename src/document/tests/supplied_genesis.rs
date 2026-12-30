@@ -358,6 +358,41 @@ fn a_sidecar_genesis_document_that_is_not_i_json_is_invalid_options() {
     crate::error::assert_keeps_cause::<crate::jcs::Error>(&err);
 }
 
+/// A small genesis document holding `1e400`, which a value holds only under
+/// serde_json's `arbitrary_precision` feature, is refused for the number and
+/// not for its size: `INVALID_OPTIONS` from the sidecar, `INVALID_DID_DOCUMENT`
+/// from content. Without the feature the text does not parse.
+#[test]
+fn a_genesis_holding_a_number_with_no_finite_double_is_refused_for_the_number() {
+    let genesis = genesis_with(|g| g["n"] = json!("@@VALUE@@"));
+    let text = genesis.to_string().replace("\"@@VALUE@@\"", "1e400");
+    let did = x1_did_over_bytes(text.as_bytes());
+    let content = supplied_genesis_error(&did, text.clone().into_bytes());
+    assert_eq!(content.code(), ErrorCode::InvalidDidDocument, "{content:?}");
+
+    let value = match serde_json::from_str::<Value>(&text) {
+        Ok(value) => value,
+        Err(e) => {
+            assert!(e.to_string().contains("number out of range"), "{e}");
+            assert!(cause_of::<serde_json::Error>(&content).is_some());
+            return;
+        }
+    };
+    let sidecar = resolve_genesis(&did, value).expect_err("1e400 is not I-JSON");
+    assert_eq!(sidecar.code(), ErrorCode::InvalidOptions, "{sidecar:?}");
+    for (err, detail) in [
+        (content, "the genesis document is not I-JSON"),
+        (sidecar, "the genesisDocument is not I-JSON"),
+    ] {
+        assert_eq!(err.detail(), detail);
+        let cause = crate::error::assert_keeps_cause::<crate::jcs::Error>(&err);
+        assert!(
+            matches!(cause, crate::jcs::Error::NotFinite(_)),
+            "{cause:?}"
+        );
+    }
+}
+
 /// resolve.md:86: a sidecar `genesisDocument` whose hash is `genesis_bytes`
 /// but which is not a JSON object is `INVALID_DID_DOCUMENT`; the hash is
 /// judged first, so the same document under another DID is

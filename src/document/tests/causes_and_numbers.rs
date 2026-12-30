@@ -147,6 +147,39 @@ fn patched_document_number_check_keeps_its_cause() {
     );
 }
 
+/// A patch that writes `1e400`, which a value holds only under serde_json's
+/// `arbitrary_precision` feature, is refused for the number and not for the
+/// size of the document, also when a later operation removes it again: then
+/// the update itself still holds it.
+#[test]
+fn a_patch_with_a_number_with_no_finite_double_is_refused_for_the_number() {
+    let Ok(number) = serde_json::from_str::<Value>("1e400") else {
+        return;
+    };
+    let (_did, vm_id, _initial, document) = source_documents();
+    let add = json!({ "op": "add", "path": "/n", "value": number });
+    let remove = json!({ "op": "remove", "path": "/n" });
+    for (ops, detail) in [
+        (json!([add]), "patched document is non-conformant"),
+        (json!([add, remove]), "the update is not I-JSON"),
+    ] {
+        let patch: Patch = serde_json::from_value(ops).expect("a valid RFC 6902 patch");
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let err = document
+            .construct_signed_update(patch, version, &vm_id, source_secret_key())
+            .expect_err("1e400 is not I-JSON");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        assert_eq!(err.detail(), detail);
+        assert!(
+            matches!(
+                cause_of::<crate::jcs::Error>(&err),
+                Some(crate::jcs::Error::NotFinite(_))
+            ),
+            "{err:?}"
+        );
+    }
+}
+
 /// The I-JSON check on a constructed unsigned update, the bound check on
 /// a patch and the sidecar parse each keep their cause as the source.
 #[test]
