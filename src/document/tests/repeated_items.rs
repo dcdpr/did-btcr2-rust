@@ -1,7 +1,8 @@
-//! Entries a document may not repeat: the entries of `verificationMethod` and
-//! of the verification relationships, which DID Core 1.1 defines as sets, and
-//! service ids (CID 1.0 §2.1.4). Both directions: what is refused, and what
-//! looks like a repeat and still parses.
+//! Entries a document may not repeat: the entries of the members DID Core 1.1
+//! defines as sets (`verificationMethod`, the verification relationships,
+//! `service`, `alsoKnownAs` and `controller`), and service ids (CID 1.0
+//! §2.1.4). Both directions: what is refused, and what looks like a repeat and
+//! still parses.
 
 use super::verification_methods::RELATIONSHIP_FIELDS;
 use super::*;
@@ -20,7 +21,7 @@ struct Repeat {
     want: JsonError,
 }
 
-/// A row for a set of methods or references whose repeat is shown as `item`.
+/// A row for a set whose repeated entry is shown as `item`.
 fn repeated_item(property: &'static str, entries: Value, item: &str) -> Repeat {
     Repeat {
         label: format!("{property}: {entries}"),
@@ -62,6 +63,11 @@ fn beacon(base: &Value, id: &str) -> Value {
 /// A non-beacon service named `id`, with a string `type`.
 fn linked_domains(id: &str) -> Value {
     json!({ "id": id, "type": "LinkedDomains", "serviceEndpoint": "https://a.example/" })
+}
+
+/// A non-beacon service on `host` with no `id`.
+fn service_without_id(host: &str) -> Value {
+    json!({ "type": "LinkedDomains", "serviceEndpoint": format!("https://{host}/") })
 }
 
 /// Entries of `verificationMethod` and the relationships written twice.
@@ -110,6 +116,50 @@ fn repeated_service_ids(base: &Value) -> Vec<Repeat> {
     .into()
 }
 
+/// Services without a string `id`, `alsoKnownAs` strings and `controller`
+/// strings written twice.
+fn repeated_services_and_strings(base: &Value) -> Vec<Repeat> {
+    let own = &base["service"][0];
+    let without_id = service_without_id("a.example");
+    let reordered: Value =
+        serde_json::from_str(r#"{"serviceEndpoint":"https://a.example/","type":"LinkedDomains"}"#)
+            .expect("the reordered service is JSON");
+    let with_number =
+        json!({ "id": 7, "type": "LinkedDomains", "serviceEndpoint": "https://a.example/" });
+    let did = &base["id"];
+    vec![
+        repeated_item(
+            "service",
+            json!([own, without_id, service_without_id("b.example"), reordered]),
+            r#"{"serviceEndpoint":"https://a.example/","type":"LinkedDomains"}"#,
+        ),
+        repeated_item(
+            "service",
+            json!([own, with_number, with_number]),
+            r#"{"id":7,"serviceEndpoint":"https://a.example/","type":"LinkedDomains"}"#,
+        ),
+        repeated_item(
+            "alsoKnownAs",
+            json!([
+                "https://a.example/",
+                "https://b.example/",
+                "https://a.example/"
+            ]),
+            "https://a.example/",
+        ),
+        repeated_item(
+            "controller",
+            json!([did, "did:example:one", did]),
+            did.as_str().expect("an id"),
+        ),
+        repeated_item(
+            "controller",
+            json!(["did:example:one", "did:example:one"]),
+            "did:example:one",
+        ),
+    ]
+}
+
 /// Entries written differently that are equal once a relative DID URL is
 /// resolved against `base`'s id. The relative one is second, so it is the one
 /// the error shows, also after the placeholder of a genesis document is
@@ -134,10 +184,11 @@ fn equal_after_resolution(base: &Value) -> Vec<Repeat> {
     rows
 }
 
-/// Every row of the three tables.
+/// Every row of the four tables.
 fn every_repeat(base: &Value) -> Vec<Repeat> {
     let mut rows = repeated_entries(base);
     rows.extend(repeated_service_ids(base));
+    rows.extend(repeated_services_and_strings(base));
     rows.extend(equal_after_resolution(base));
     rows
 }
@@ -225,6 +276,7 @@ fn a_genesis_document_that_repeats_an_entry_or_a_service_id_is_invalid_did_docum
     for row in repeated_entries(&base)
         .into_iter()
         .chain(repeated_service_ids(&base))
+        .chain(repeated_services_and_strings(&base))
     {
         assert_names_the_repeat(&intermediate(&row).expect_err(&row.label), &row);
     }
@@ -282,6 +334,18 @@ fn an_update_that_repeats_a_service_id_is_invalid_did_update() {
     }
 }
 
+/// An update whose result repeats a service without an `id`, an `alsoKnownAs`
+/// string or a `controller` string is refused and changes nothing.
+#[test]
+fn an_update_that_repeats_a_service_or_a_string_of_a_set_is_invalid_did_update() {
+    let (_did, vm_id, initial, _document) = source_documents();
+    for row in repeated_services_and_strings(initial.as_ref()) {
+        let err = refused_update(&initial, &vm_id, &row);
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{}", row.label);
+        assert_names_the_repeat(&err, &row);
+    }
+}
+
 /// Relative DID URLs are resolved before they are compared, so an update that
 /// writes a reference or a service id once relative and once in full repeats
 /// it.
@@ -311,6 +375,7 @@ fn a_long_repeated_entry_is_cut_in_the_error() {
             &cut,
         ),
         repeated_service_id(json!([linked_domains(&long), linked_domains(&long)]), &cut),
+        repeated_item("alsoKnownAs", json!([long, long]), &cut),
     ] {
         let json = with_member(&base, row.member, &row.entries);
         let err = Document::from_json_value(json).expect_err("the entry is repeated");
@@ -325,9 +390,7 @@ fn no_repeats(base: &Value) -> Vec<(&'static str, &'static str, Value)> {
     let full = |fragment: &str| format!("{}{fragment}", base["id"].as_str().expect("an id"));
     let signing = &base["verificationMethod"][0];
     let own = &base["service"][0];
-    let without_id = |host: &str| json!({ "type": "LinkedDomains", "serviceEndpoint": format!("https://{host}/") });
-    let with_number =
-        json!({ "id": 7, "type": "LinkedDomains", "serviceEndpoint": "https://a.example/" });
+    let without_id = service_without_id;
     vec![
         (
             "an embedded method beside a reference to its id",
@@ -357,14 +420,35 @@ fn no_repeats(base: &Value) -> Vec<(&'static str, &'static str, Value)> {
             json!([base["authentication"][0]]),
         ),
         (
-            "two services without an id",
+            "one service without an id",
             "service",
-            json!([own, without_id("a.example"), without_id("a.example")]),
+            json!([own, without_id("a.example")]),
         ),
         (
-            "two services whose id is a number",
+            "two different services without an id",
             "service",
-            json!([own, with_number, with_number]),
+            json!([own, without_id("a.example"), without_id("b.example")]),
+        ),
+        (
+            "two services equal but for the id",
+            "service",
+            json!([own, linked_domains("#a"), linked_domains("#b")]),
+        ),
+        (
+            "alsoKnownAs strings that differ as written",
+            "alsoKnownAs",
+            json!([full("#a"), "#a", "https://a.example", "https://a.example/"]),
+        ),
+        (
+            "a string alsoKnownAs",
+            "alsoKnownAs",
+            json!("https://a.example/"),
+        ),
+        ("a string controller", "controller", base["id"].clone()),
+        (
+            "two controllers",
+            "controller",
+            json!([base["id"], "did:example:one"]),
         ),
         ("a null keyAgreement", "keyAgreement", Value::Null),
         ("a string keyAgreement", "keyAgreement", json!("#key-0")),

@@ -137,70 +137,109 @@ pub(super) fn object_text(object: &Value) -> Result<String, Btcr2Error> {
     })
 }
 
-/// An entry of one of [`METHOD_SETS`] in the form it is compared in. Two
-/// variants, so that a reference never equals an embedded object.
+/// The members of a DID document that DID Core 1.1 defines as sets of strings.
+/// `controller` may also be one string, which repeats nothing.
+const STRING_SETS: [&str; 2] = ["alsoKnownAs", "controller"];
+
+/// An entry of a set in the form it is compared in. Separate variants, so that
+/// a string never equals an object.
 #[derive(PartialEq, Eq, Hash)]
 enum SetItem {
-    /// A reference, resolved against the document's `id`.
+    /// A verification method reference, resolved against the document's `id`.
     Reference(String),
-    /// The [`object_text`] of an embedded object.
+    /// The [`object_text`] of an object.
     Object(String),
+    /// A string that is not a verification method reference, as written.
+    Text(String),
 }
 
-/// Refuses a document that repeats an entry of `verificationMethod` or of a
-/// verification relationship, or a service `id`.
-///
-/// DID Core 1.1 defines the first six as sets, and a set does not contain the
-/// same item twice. CID 1.0 §2.1.4: a conforming document does not include
-/// multiple service entries with the same `id`. Relative DID URLs are resolved
-/// before they are compared (did-btcr2/src/data-structures.md:75).
-///
-/// Two embedded objects are the same item when they are equal as JSON, which
-/// is when their RFC 8785 texts are equal. That text is what the document hash
-/// covers, and a hash set of it keeps the check linear in an array whose
-/// length the document's author chooses. Nothing else is a repeat: an embedded
-/// method beside a reference to its id parses, and so do two different methods
-/// with one id.
-///
-/// `value` is read raw, because the typed fields hold neither the non-beacon
-/// services nor `keyAgreement`. A value of another type is skipped: the typed
-/// readers have already judged the members they read, and this check makes
-/// nothing else about `keyAgreement` stricter. A service without a string `id`
-/// is skipped: DID Core does not require one, and a beacon service without one
-/// was refused before.
-fn check_repeated_items<T: DocumentMode>(value: &Value, id: &T) -> Result<(), Error> {
-    use json_tools::JsonError;
-
-    let shown = |text: &str| limits::shown(text, limits::SHOWN_TEXT_CHARS);
-
-    for property in METHOD_SETS {
-        let mut seen = HashSet::new();
-        for entry in array_entries(value, property) {
-            let item = match entry {
-                Value::String(reference) => SetItem::Reference(id.resolve_reference(reference)),
-                Value::Object(_) => SetItem::Object(object_text(entry)?),
-                _ => continue,
-            };
-            if let Some(repeated) = seen.replace(item) {
-                let (SetItem::Reference(text) | SetItem::Object(text)) = &repeated;
-                let written = entry.as_str().or_else(|| entry.get("id")?.as_str());
-                let item = shown(written.unwrap_or(text));
-                return Err(JsonError::RepeatedItem { property, item }.into());
-            }
+/// Refuses `value` when two entries of its array `property` are the same item.
+/// `item_of` gives the form an entry is compared in, or `None` for an entry
+/// that is not compared.
+fn check_set(
+    value: &Value,
+    property: &'static str,
+    item_of: impl Fn(&Value) -> Result<Option<SetItem>, Btcr2Error>,
+) -> Result<(), Error> {
+    let mut seen = HashSet::new();
+    for entry in array_entries(value, property) {
+        let Some(item) = item_of(entry)? else {
+            continue;
+        };
+        if let Some(repeated) = seen.replace(item) {
+            let (SetItem::Reference(text) | SetItem::Object(text) | SetItem::Text(text)) =
+                &repeated;
+            let written = entry.as_str().or_else(|| entry.get("id")?.as_str());
+            let item = limits::shown(written.unwrap_or(text), limits::SHOWN_TEXT_CHARS);
+            return Err(json_tools::JsonError::RepeatedItem { property, item }.into());
         }
     }
+    Ok(())
+}
 
+/// Refuses a document that repeats an entry of a member DID Core 1.1 defines
+/// as a set, or a service `id`.
+///
+/// The sets are `verificationMethod`, the verification relationships,
+/// `service`, `alsoKnownAs` and the document's own `controller`; a set does not
+/// contain the same item twice. CID 1.0 §2.1.4: a conforming document does not
+/// include multiple service entries with the same `id`. Service ids and
+/// verification method references are resolved before they are compared
+/// (did-btcr2/src/data-structures.md:75); `alsoKnownAs` and `controller`
+/// strings are compared as written.
+///
+/// Two objects are the same item when they are equal as JSON, which is when
+/// their RFC 8785 texts are equal. That text is what the document hash covers,
+/// and a hash set of it keeps the check linear in an array whose length the
+/// document's author chooses. Nothing else is a repeat: an embedded method
+/// beside a reference to its id parses, and so do two different methods with
+/// one id.
+///
+/// `value` is read raw, because the typed fields hold neither the non-beacon
+/// services nor `keyAgreement` and `alsoKnownAs`. A value of another type is
+/// skipped: the typed readers have already judged the members they read, and
+/// this check makes nothing else about the other two stricter. DID Core does
+/// not require a service `id`, so services without a string `id` are compared
+/// as objects only; a beacon service without one was refused before.
+fn check_repeated_items<T: DocumentMode>(value: &Value, id: &T) -> Result<(), Error> {
+    for property in METHOD_SETS {
+        check_set(value, property, |entry| {
+            Ok(match entry {
+                Value::String(reference) => {
+                    Some(SetItem::Reference(id.resolve_reference(reference)))
+                }
+                Value::Object(_) => Some(SetItem::Object(object_text(entry)?)),
+                _ => None,
+            })
+        })?;
+    }
+
+    // Services with an id: equal objects have equal ids, so this finds them too.
     let mut seen = HashSet::new();
     for service in array_entries(value, "service") {
         let Some(declared) = service.get("id").and_then(Value::as_str) else {
             continue;
         };
         if !seen.insert(id.resolve_reference(declared)) {
-            return Err(JsonError::RepeatedServiceId {
-                id: shown(declared),
+            return Err(json_tools::JsonError::RepeatedServiceId {
+                id: limits::shown(declared, limits::SHOWN_TEXT_CHARS),
             }
             .into());
         }
+    }
+    check_set(value, "service", |service| {
+        let has_id = service.get("id").is_some_and(Value::is_string);
+        Ok(if has_id {
+            None
+        } else {
+            Some(SetItem::Object(object_text(service)?))
+        })
+    })?;
+
+    for property in STRING_SETS {
+        check_set(value, property, |entry| {
+            Ok(entry.as_str().map(|text| SetItem::Text(text.to_owned())))
+        })?;
     }
     Ok(())
 }

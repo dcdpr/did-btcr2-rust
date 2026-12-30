@@ -1279,14 +1279,16 @@ const CURATED: &[ConformanceRow] = &[
         // A patch whose result is not a conformant document, signed by hand so
         // resolution sees it: it adds an embedded verification method without a
         // string `type` or `controller`, it repeats an entry of
-        // `verificationMethod` or of a verification relationship (DID Core 1.1
-        // defines each as a set), or it repeats a service id (forbidden by
-        // Controlled Identifiers 1.0, section 2.1.4).
+        // `verificationMethod`, a verification relationship, `service`,
+        // `alsoKnownAs` or `controller` (DID Core 1.1 defines each as a set), or
+        // it repeats a service id (forbidden by Controlled Identifiers 1.0,
+        // section 2.1.4).
         status: Status::Covered {
             tests: &[
                 "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
                 "document::tests::repeated_items::an_update_that_repeats_an_entry_is_invalid_did_update",
                 "document::tests::repeated_items::an_update_that_repeats_a_service_id_is_invalid_did_update",
+                "document::tests::repeated_items::an_update_that_repeats_a_service_or_a_string_of_a_set_is_invalid_did_update",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
@@ -1295,6 +1297,7 @@ const CURATED: &[ConformanceRow] = &[
                         "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
                         "document::tests::repeated_items::an_update_that_repeats_an_entry_is_invalid_did_update",
                         "document::tests::repeated_items::an_update_that_repeats_a_service_id_is_invalid_did_update",
+                        "document::tests::repeated_items::an_update_that_repeats_a_service_or_a_string_of_a_set_is_invalid_did_update",
                     ],
                 )],
             },

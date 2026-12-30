@@ -85,15 +85,13 @@ pub(crate) enum JsonError {
     #[error("`@context` entry {0} is neither a string nor an object")]
     ContextEntryType(usize),
 
-    /// `verificationMethod` or a verification relationship holds one entry
-    /// twice. DID Core 1.1 defines these properties as sets.
+    /// A property that DID Core 1.1 defines as a set holds one entry twice.
     #[error("`{property}` holds `{item}` more than once")]
     RepeatedItem {
         /// The property's name.
         property: &'static str,
-        /// The entry as the message shows it, cut when it is long: a reference
-        /// as written, or an embedded object's `id` (its canonical text when it
-        /// has none).
+        /// The entry as the message shows it, cut when it is long: a string as
+        /// written, or an object's `id` (its canonical text when it has none).
         item: String,
     },
 

@@ -420,7 +420,8 @@
   "tests": [
    "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
    "document::tests::repeated_items::an_update_that_repeats_an_entry_is_invalid_did_update",
-   "document::tests::repeated_items::an_update_that_repeats_a_service_id_is_invalid_did_update"
+   "document::tests::repeated_items::an_update_that_repeats_a_service_id_is_invalid_did_update",
+   "document::tests::repeated_items::an_update_that_repeats_a_service_or_a_string_of_a_set_is_invalid_did_update"
   ]
  },
  {
@@ -437,7 +438,8 @@
   "tests": [
    "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
    "document::tests::repeated_items::an_update_that_repeats_an_entry_is_invalid_did_update",
-   "document::tests::repeated_items::an_update_that_repeats_a_service_id_is_invalid_did_update"
+   "document::tests::repeated_items::an_update_that_repeats_a_service_id_is_invalid_did_update",
+   "document::tests::repeated_items::an_update_that_repeats_a_service_or_a_string_of_a_set_is_invalid_did_update"
   ]
  },
  {
@@ -454,7 +456,8 @@
   "tests": [
    "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
    "document::tests::repeated_items::an_update_that_repeats_an_entry_is_invalid_did_update",
-   "document::tests::repeated_items::an_update_that_repeats_a_service_id_is_invalid_did_update"
+   "document::tests::repeated_items::an_update_that_repeats_a_service_id_is_invalid_did_update",
+   "document::tests::repeated_items::an_update_that_repeats_a_service_or_a_string_of_a_set_is_invalid_did_update"
   ]
  },
  {
