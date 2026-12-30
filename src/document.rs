@@ -210,6 +210,21 @@ impl Document {
     /// Create a document from a JSON Value. A document that does not parse
     /// is `INVALID_DID_DOCUMENT`, with the reason as the error's source; that
     /// includes an `id` or another DID-valued member that is not a valid DID.
+    ///
+    /// A document that repeats an entry is refused too. DID Core 1.1 defines
+    /// `verificationMethod`, the verification relationships (`keyAgreement`
+    /// included), `service`, `alsoKnownAs` and a `controller` array as sets, and
+    /// Controlled Identifiers 1.0 §2.1.4 forbids two services with one `id`:
+    ///
+    /// - verification method references and service ids are compared after they
+    ///   are resolved against the document's `id`, so `#key` beside `<did>#key`
+    ///   is a repeat;
+    /// - verification method and service objects are compared as JSON;
+    /// - `alsoKnownAs` and `controller` strings are compared as written.
+    ///
+    /// Two different verification methods with one `id`, an embedded method
+    /// beside a reference to its `id`, and a non-beacon service without an `id`
+    /// that no other service equals are accepted.
     pub fn from_json_value(json_data: Value) -> Result<Self, Btcr2Error> {
         let fields = DocumentFields::try_from((&json_data, None))?;
 

@@ -436,6 +436,13 @@ impl IntermediateDocument {
     /// Create an intermediate document from a JSON Value. A document that
     /// does not parse is `INVALID_DID_DOCUMENT`, with the reason as the
     /// error's source.
+    ///
+    /// The repeats [`Document::from_json_value`] refuses are refused here too,
+    /// but the document's `id` is a placeholder, so references and service ids
+    /// are compared as written. `#key` beside `did:btcr2:_#key` is therefore
+    /// accepted here, and refused as `INVALID_DID_DOCUMENT` when the DID
+    /// replaces the placeholder: when the DID is created
+    /// ([`InitialDocument::from_external_intermediate`]) or resolved.
     pub fn from_json_value(value: Value, network: Network) -> Result<Self, Btcr2Error> {
         // validate structural integrity
         let fields = DocumentFields::<String>::try_from((&value, Some(network)))?;

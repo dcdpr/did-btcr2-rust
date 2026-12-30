@@ -457,8 +457,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `controller` strings as written. In a genesis document this is
   `INVALID_DID_DOCUMENT`; in the result of an update, applied or constructed, it
   is `INVALID_DID_UPDATE`. Two different methods with one `id`, an embedded
-  method beside a reference to its `id`, and a service without an `id` still
-  parse.
+  method beside a reference to its `id`, and a non-beacon service without an
+  `id` still parse.
 - `did-btcr2`: an update whose `targetVersionId` is at least 2^63 and below 2^64
   is read when a double holds the integer exactly, so a version gap of that size
   is `LATE_PUBLISHING`; it was `INVALID_DID_UPDATE`. An integer no double holds

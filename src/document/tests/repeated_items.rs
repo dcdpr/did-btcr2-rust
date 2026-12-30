@@ -260,7 +260,8 @@ fn a_document_that_repeats_an_entry_or_a_service_id_is_invalid_did_document() {
 /// A genesis document that repeats an entry or a service id is refused where
 /// an x1 DID is resolved from its sidecar. `#key-0` beside
 /// `did:btcr2:_#key-0` differ until the placeholder is replaced: such a
-/// document parses as an intermediate document and is refused after that.
+/// document parses as an intermediate document and is refused after that, on
+/// creation as on resolution.
 #[test]
 fn a_genesis_document_that_repeats_an_entry_or_a_service_id_is_invalid_did_document() {
     let base = genesis_with_placeholder_in_an_endpoint();
@@ -271,7 +272,11 @@ fn a_genesis_document_that_repeats_an_entry_or_a_service_id_is_invalid_did_docum
         )
     };
     for row in equal_after_resolution(&base) {
-        intermediate(&row).unwrap_or_else(|e| panic!("{}: {e:?}", row.label));
+        let parsed = intermediate(&row).unwrap_or_else(|e| panic!("{}: {e:?}", row.label));
+        let err = InitialDocument::from_external_intermediate(parsed, None, Some(Network::Regtest))
+            .expect_err(&row.label);
+        assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{}", row.label);
+        assert_names_the_repeat(&err, &row);
     }
     for row in repeated_entries(&base)
         .into_iter()
