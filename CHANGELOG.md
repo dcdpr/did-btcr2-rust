@@ -618,10 +618,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   from content the caller supplies (CAS) is checked for a JSON object before
   its hash, and every fault, text that is not JSON and a JSON Document Hash
   other than the genesis bytes included, is `INVALID_DID_DOCUMENT` (was
-  `INVALID_DID`). The in-memory `initial_document` sidecar shortcut's hash
-  mismatch is `INVALID_OPTIONS`. In the HTTP binding a sidecar mismatch stays
-  400 and a bad CAS Genesis Document is 500 (was 400). A Genesis Document found
-  nowhere is still `NOT_FOUND`.
+  `INVALID_DID`). In the HTTP binding a sidecar mismatch stays 400 and a bad CAS
+  Genesis Document is 500 (was 400). A Genesis Document found nowhere is still
+  `NOT_FOUND`.
 - `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: sidecar text whose
   `genesisDocument` repeats a member name, or nests past the sidecar's depth
   envelope, is `INVALID_OPTIONS` (was `INVALID_DID_DOCUMENT`): the hash of a
@@ -1207,9 +1206,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   instead of its index among the document's beacons. Ids are compared as
   resolved against the DID of the document that declared them, so a relative
   id from another DID's document names no beacon here. `Error::NoBeacon` is
-  now `NoBeacon { id }` and names that id, and the new
-  `Error::DuplicateBeacon { id }` refuses an id the document declares twice;
-  both are raised before any request.
+  now `NoBeacon { id }` and names that id; it is raised before any request.
 - `did-btcr2-cli`: `--help` and `--version` name the binary, `did-btcr2`,
   where they named the package, `did-btcr2-cli`, and both print to stdout
   (`--version` printed to stderr), ending in one newline with no blank line
@@ -1289,8 +1286,6 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Removed
 
-- `did-btcr2-client`: `Error::DuplicateBeacon`. It refused a service id the
-  document declares twice, and such a document no longer parses.
 - `did-btcr2-resolver-http`: `OptionsError::InvalidUpdate`: its one use, a
   sidecar update nested past the document depth bound, is
   `OptionsError::Invalid`.
@@ -1377,10 +1372,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   an update that added, removed or reordered beacon services the CLI could
   announce on another beacon. A request that matches two beacons is refused
   with every matching id listed, once per service, in a form `--beacon`
-  accepts; an id the document declares more than once is listed more than
-  once and names none of its beacons. One that matches nothing is refused. The refusals quote
-  the value and the ids as escaped string literals. Without the flag
-  the type is `P2WPKH`, and the refusals say the value was the default.
+  accepts. One that matches nothing is refused. The refusals quote the value
+  and the ids as escaped string literals. Without the flag the type is
+  `P2WPKH`, and the refusals say the value was the default.
 - `did-btcr2`: when a dependent enables serde_json's `arbitrary_precision`
   feature, a number with no finite double value (such as `1e400`) in a signed
   update, sidecar data or a DID document is refused as not I-JSON
