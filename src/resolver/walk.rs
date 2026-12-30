@@ -6,9 +6,8 @@ use super::{
     Tuples, WaitingForBlockTimes, WaitingForContent, WaitingForResponses,
 };
 use crate::canonical_hash::CanonicalHash as _;
-use crate::document::{AnnouncingBlock, InitialDocument};
+use crate::document::AnnouncingBlock;
 use crate::error::Btcr2Error;
-use crate::identifier::Sha256Hash;
 use crate::options::VersionTime;
 use crate::update::UnsecuredUpdate;
 use chrono::{DateTime, Utc};
@@ -163,9 +162,6 @@ impl Resolver {
             ));
         }
 
-        // Step 10.
-        let mut contemporary_hash = contemporary_document_hash(self.doc())?;
-
         // Taken one at a time so the unprocessed remainder can be parked when
         // an applied update introduces a beacon.
         let mut signals = signals.into_iter();
@@ -271,19 +267,8 @@ impl Resolver {
                 // patch is INVALID_DID_UPDATE (resolve.md "Apply `update`").
                 let update = update.into_update()?;
 
-                // resolve.md "Apply update" step 1: a sourceHash that does not
-                // match the contemporary document is INVALID_DID_UPDATE, not
-                // LATE_PUBLISHING (which is reserved for the two
-                // version-ordering cases in "Check update.targetVersionId").
-                if update.source_hash != contemporary_hash {
-                    return Err(Btcr2Error::invalid_did_update(format!(
-                        "update sourceHash `{}` does not match the contemporary document hash `{}`",
-                        hex::encode(update.source_hash.as_bytes()),
-                        hex::encode(contemporary_hash.as_bytes()),
-                    )));
-                }
-
-                // Step 10.2.2 - 10.2.3.
+                // Step 10.2.2 - 10.2.3. `apply_update` compares the
+                // `sourceHash` with the document first.
                 let announcing_block = AnnouncingBlock {
                     timestamp: block_time,
                     mediantime: self.block_mediantimes.get(&block_hash).copied(),
@@ -308,9 +293,6 @@ impl Resolver {
                         Btcr2Error::invalid_did_update("the unsigned update is not I-JSON")
                             .with_source(e)
                     })?);
-
-                // Step 10.2.9.
-                contemporary_hash = contemporary_document_hash(self.doc())?;
 
                 // Find Beacon Signals runs before every Process Next Update
                 // (resolve.md:43-49): a beacon this update introduced is
@@ -460,14 +442,4 @@ fn is_more_recent(mediantime: DateTime<Utc>, version_time: VersionTime) -> bool 
     let seconds = mediantime.timestamp();
     let bound = version_time.unix_seconds();
     seconds > bound || (seconds == bound && mediantime.timestamp_subsec_nanos() > 0)
-}
-
-/// The JSON Document Hash of the contemporary document, a failure to
-/// canonicalize it reported as `INVALID_DID_DOCUMENT`. Every document the
-/// resolver holds was parsed through the I-JSON check, so the failure is not
-/// expected; it is reported, not assumed away.
-fn contemporary_document_hash(document: &InitialDocument) -> Result<Sha256Hash, Btcr2Error> {
-    document.hash().map_err(|e| {
-        Btcr2Error::invalid_did_document("the DID document is not I-JSON").with_source(e)
-    })
 }

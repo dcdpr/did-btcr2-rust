@@ -69,40 +69,45 @@ fn has_scheme(reference: &str) -> bool {
 }
 
 /// RFC 3986 §5.2.4 `remove_dot_segments`, rule for rule (A–E).
+///
+/// The input is a slice that only shrinks: "replace the prefix with `/`" keeps
+/// the `/` that ends the prefix. So the time is linear in a path whose length
+/// the document's author chooses.
 pub(crate) fn remove_dot_segments(path: &str) -> String {
-    let mut input = path.to_owned();
-    let mut output = String::new();
+    let mut input = path;
+    let mut output = String::with_capacity(path.len());
     while !input.is_empty() {
         if let Some(rest) = input
             .strip_prefix("../")
             .or_else(|| input.strip_prefix("./"))
         {
             // A: a leading "../" or "./" is dropped
-            input = rest.to_owned();
-        } else if let Some(rest) = input.strip_prefix("/./") {
+            input = rest;
+        } else if input.starts_with("/./") {
             // B: "/./" becomes "/"
-            input = format!("/{rest}");
+            input = &input["/.".len()..];
         } else if input == "/." {
             // B: a trailing "/." becomes "/"
-            input = "/".to_owned();
-        } else if let Some(rest) = input.strip_prefix("/../") {
+            input = "/";
+        } else if input.starts_with("/../") {
             // C: "/../" becomes "/" and the last output segment goes
-            input = format!("/{rest}");
+            input = &input["/..".len()..];
             pop_last_segment(&mut output);
         } else if input == "/.." {
             // C: a trailing "/.." becomes "/" and the last output segment goes
-            input = "/".to_owned();
+            input = "/";
             pop_last_segment(&mut output);
         } else if input == "." || input == ".." {
             // D: a bare "." or ".." is dropped
-            input.clear();
+            input = "";
         } else {
             // E: move the first path segment (with its leading "/", if any,
             // up to but not including the next "/") from input to output
             let start = usize::from(input.starts_with('/'));
             let end = input[start..].find('/').map_or(input.len(), |i| i + start);
-            output.push_str(&input[..end]);
-            input = input[end..].to_owned();
+            let (segment, rest) = input.split_at(end);
+            output.push_str(segment);
+            input = rest;
         }
     }
     output

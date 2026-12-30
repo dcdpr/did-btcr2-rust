@@ -159,6 +159,10 @@ pub enum LimitBreach {
 /// Byte length of the RFC 8785 serialization of `value` (what the crate's
 /// canonicalizer writes), computed without building it. Unbounded: walks the
 /// whole value.
+///
+/// RFC 8785 has no serialization for a number with no finite double, which a
+/// `Value` holds only under serde_json's `arbitrary_precision` feature (`1e400`,
+/// say). Such a number counts as the length of its literal.
 pub fn jcs_len(value: &Value) -> usize {
     match walk(value, usize::MAX, usize::MAX) {
         Ok((bytes, _)) => bytes,
@@ -189,6 +193,10 @@ pub fn depth(value: &Value) -> usize {
 /// Text the crate parses from a caller is scanned with [`text_depth_breach`]
 /// before it is parsed, so a document from such text that reaches this check
 /// nests no deeper than the scan's bound for that text.
+///
+/// `Ok` does not mean that `value` can be canonicalized: a number with no
+/// finite double, measured as on [`jcs_len`], is not refused here. The crate
+/// refuses it in the I-JSON check that every document it bounds also gets.
 pub fn check_document(value: &Value) -> Result<(), LimitBreach> {
     walk(value, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_DEPTH).map(|_| ())
 }
@@ -540,8 +548,8 @@ fn string_len(s: &str) -> usize {
 }
 
 /// Length of `n` as the crate's RFC 8785 canonicalizer writes it: the
-/// ECMAScript form of its f64 value, integers included (RFC 8785 §3.2.2.3),
-/// computed on the stack. If hashing moves to another canonicalizer, this
+/// ECMAScript form of its f64 value, integers included (RFC 8785 §3.2.2.3).
+/// If hashing moves to another canonicalizer, this
 /// function must follow it; `jcs_len_matches_the_canonicalizer_for_edge_values`
 /// fails when they differ.
 fn number_len(n: &Number) -> usize {
@@ -549,9 +557,11 @@ fn number_len(n: &Number) -> usize {
         // -0.0 is written "0", like 0.0 (ryu_js formats both as "0")
         Some(f) if f.is_finite() => ryu_js::Buffer::new().format_finite(f).len(),
         // No finite double: possible only with serde_json's arbitrary_precision
-        // feature (`1e400`), and refused by every parse boundary's I-JSON check
-        // (`jcs::check_numbers`) before a document gets here. Fail closed.
-        _ => usize::MAX,
+        // feature (`1e400`). It has no canonical form, so its literal is
+        // measured. The document may be small, so refusing the number is left
+        // to `jcs::check_numbers`, which every caller of `check_document` in
+        // this crate also applies to the document.
+        _ => n.to_string().len(),
     }
 }
 
@@ -687,6 +697,32 @@ mod tests {
                 "form of {value}"
             );
             assert_eq!(jcs_len(&value), written.len(), "length of {value}");
+        }
+    }
+
+    /// Without serde_json's `arbitrary_precision` feature `1e400` does not
+    /// parse. With it, the number is measured by its literal, so it puts a
+    /// document past the size bound only when the literal is that long.
+    #[test]
+    fn a_number_with_no_finite_double_is_measured_by_its_literal() {
+        let long = "9".repeat(MAX_DOCUMENT_BYTES + 1);
+        for (text, expected) in [
+            ("1e400", Ok(())),
+            ("-1e400", Ok(())),
+            (
+                long.as_str(),
+                Err(LimitBreach::Size {
+                    limit: MAX_DOCUMENT_BYTES,
+                }),
+            ),
+        ] {
+            match serde_json::from_str::<Value>(text) {
+                Err(e) => assert!(e.to_string().contains("number out of range"), "{e}"),
+                Ok(value) => {
+                    assert_eq!(jcs_len(&value), value.to_string().len());
+                    assert_eq!(check_document(&value), expected);
+                }
+            }
         }
     }
 

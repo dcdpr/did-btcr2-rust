@@ -117,7 +117,7 @@ fn resolver_requests_only_the_applicable_block_in_a_mixed_round() {
         &Document::from(after1),
         &did,
         &vm_id,
-        &chain_benign_patch(&vm_id),
+        &chain_benign_patch(3),
         NonZeroU64::new(3).expect("3 is non-zero"),
     );
 

@@ -42,7 +42,7 @@ fn chained_replacement_then_two_more() -> (InitialDocument, Update, Update, Upda
 
     let v3 = NonZeroU64::new(3).expect("3 is non-zero");
     let update_v3 = Document::from(after_v2.clone())
-        .construct_signed_update(chain_benign_patch(&vm_id), v3, &vm_id, chain_secret_key())
+        .construct_signed_update(chain_benign_patch(3), v3, &vm_id, chain_secret_key())
         .expect("update #3 constructs against the post-replacement document");
 
     let mut after_v3 = after_v2;
@@ -52,7 +52,7 @@ fn chained_replacement_then_two_more() -> (InitialDocument, Update, Update, Upda
 
     let v4 = NonZeroU64::new(4).expect("4 is non-zero");
     let update_v4 = Document::from(after_v3)
-        .construct_signed_update(chain_benign_patch(&vm_id), v4, &vm_id, chain_secret_key())
+        .construct_signed_update(chain_benign_patch(4), v4, &vm_id, chain_secret_key())
         .expect("update #4 constructs against the post-update-3 document");
 
     (initial, update_v2, update_v3, update_v4)

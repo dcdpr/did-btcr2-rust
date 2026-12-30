@@ -276,10 +276,17 @@ fn chain_secret_key() -> crate::key::SecretKey {
 }
 
 /// A benign RFC-6902 patch that keeps the document conformant and does not
-/// touch `id`: append the given verification-method id to `assertionMethod`.
-fn chain_benign_patch(vm_id: &str) -> json_patch::Patch {
+/// touch `id`: set `alsoKnownAs` to a URL that names `version`, the version
+/// the update produces. `add` replaces an existing member (RFC 6902 §4.1), so
+/// the patch applies at any point of a chain, and each version's document
+/// differs from the one before it.
+fn chain_benign_patch(version: u64) -> json_patch::Patch {
     serde_json::from_value(serde_json::json!([
-        {"op": "add", "path": "/assertionMethod/-", "value": vm_id}
+        {
+            "op": "add",
+            "path": "/alsoKnownAs",
+            "value": [format!("https://example.com/v{version}")],
+        }
     ]))
     .expect("benign patch is a valid RFC 6902 op array")
 }
@@ -325,7 +332,7 @@ fn chained_two_updates() -> (InitialDocument, Update, Update) {
 
     let v2 = NonZeroU64::new(2).expect("2 is non-zero");
     let update1 = document
-        .construct_signed_update(chain_benign_patch(&vm_id), v2, &vm_id, chain_secret_key())
+        .construct_signed_update(chain_benign_patch(2), v2, &vm_id, chain_secret_key())
         .expect("update #1 constructs against the initial document");
 
     let mut after1 = initial.clone();
@@ -336,7 +343,7 @@ fn chained_two_updates() -> (InitialDocument, Update, Update) {
 
     let v3 = NonZeroU64::new(3).expect("3 is non-zero");
     let update2 = doc_after1
-        .construct_signed_update(chain_benign_patch(&vm_id), v3, &vm_id, chain_secret_key())
+        .construct_signed_update(chain_benign_patch(3), v3, &vm_id, chain_secret_key())
         .expect("update #2 constructs against the post-update-1 document");
 
     (initial, update1, update2)
@@ -532,7 +539,7 @@ fn update_with_expires() -> (InitialDocument, Update, Transaction) {
         &document,
         &did,
         &vm_id,
-        &chain_benign_patch(&vm_id),
+        &chain_benign_patch(2),
         NonZeroU64::new(2).expect("2 is non-zero"),
     );
     let tx = confirmed_signal_tx(
@@ -1302,7 +1309,7 @@ fn chained_rotation_then_two_more() -> (InitialDocument, Update, Update, Update)
 
     let v3 = NonZeroU64::new(3).expect("3 is non-zero");
     let update_v3 = Document::from(after_v2.clone())
-        .construct_signed_update(chain_benign_patch(&vm_id), v3, &vm_id, chain_secret_key())
+        .construct_signed_update(chain_benign_patch(3), v3, &vm_id, chain_secret_key())
         .expect("update #3 constructs against the post-rotation document");
 
     let mut after_v3 = after_v2;
@@ -1312,7 +1319,7 @@ fn chained_rotation_then_two_more() -> (InitialDocument, Update, Update, Update)
 
     let v4 = NonZeroU64::new(4).expect("4 is non-zero");
     let update_v4 = Document::from(after_v3)
-        .construct_signed_update(chain_benign_patch(&vm_id), v4, &vm_id, chain_secret_key())
+        .construct_signed_update(chain_benign_patch(4), v4, &vm_id, chain_secret_key())
         .expect("update #4 constructs against the post-update-3 document");
 
     (initial, update_v2, update_v3, update_v4)
@@ -1347,7 +1354,7 @@ fn chained_removal_then_one_more() -> (InitialDocument, Update, Update) {
 
     let v3 = NonZeroU64::new(3).expect("3 is non-zero");
     let update_v3 = Document::from(after_v2)
-        .construct_signed_update(chain_benign_patch(&vm_id), v3, &vm_id, chain_secret_key())
+        .construct_signed_update(chain_benign_patch(3), v3, &vm_id, chain_secret_key())
         .expect("update #3 constructs against the post-removal document");
 
     (initial, update_v2, update_v3)
@@ -1463,7 +1470,7 @@ fn chained_smt_beacon_addition() -> (crate::identifier::Did, InitialDocument, Up
         .expect("the update adding an SMT beacon applies");
     let u2 = Document::from(after_u1)
         .construct_signed_update(
-            chain_benign_patch(&vm_id),
+            chain_benign_patch(3),
             NonZeroU64::new(3).expect("3 is non-zero"),
             &vm_id,
             chain_secret_key(),

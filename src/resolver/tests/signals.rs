@@ -702,7 +702,7 @@ fn an_announced_update_targeting_version_one_is_an_invalid_update() {
     let vm_id = format!("{}#initialKey", did.encode());
     let update = Document::from(initial.clone())
         .construct_signed_update(
-            chain_benign_patch(&vm_id),
+            chain_benign_patch(1),
             NonZeroU64::MIN,
             &vm_id,
             chain_secret_key(),

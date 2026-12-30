@@ -3,46 +3,10 @@
 
 use super::*;
 
-// Drives the EXTERNAL x1 q26jeds9 vector. The vector's
-// `other.json.genesisDocument` is authored with the spec-form `did:btcr2:_`
-// genesis placeholder; `into_initial` substitutes it for the real DID, and
-// `sidecar_initial_validation` confirms the rebuilt intermediate hash matches
-// the External `genesisBytes`. (The old flat regtest/x1qgcs.../initialDidDoc.json
-// was deleted by the upstream restructure; this read is homed on the surviving
-// q26jeds9 path.)
-#[test]
-fn test_sidecar_initial_validation() {
-    let other = read_vendor_copy("regtest/x1/q26jeds9/other.json");
-
-    let did: Did = "did:btcr2:x1q26jeds9at48fu5jvpya5s88eqpzne77sp6zlrr9v5dtg7jppa08uhacp3f"
-        .parse()
-        .unwrap();
-
-    let intermediate =
-        IntermediateDocument::from_json_value(other["genesisDocument"].clone(), Network::Regtest)
-            .unwrap();
-    let initial_doc = intermediate.into_initial(&did).unwrap();
-
-    let resolution_options = ResolutionOptions {
-        sidecar_data: Some(SidecarData {
-            initial_document: Some(initial_doc),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-
-    let hash = did.hash_unchecked();
-    let initial_doc = InitialDocument::resolve_external(&did, hash, &resolution_options).unwrap();
-    assert_eq!(initial_doc.fields.id, did);
-}
-
 // Production sidecar path: a `SidecarData` deserialized from the spec wire form
-// `{"genesisDocument": <intermediate placeholder doc>}` carries
-// `initial_document: None` and `genesis_document: Some(..)`. `resolve_external`
-// must bridge the genesis document into the initial document (substituting the
-// DID and using the DID's OWN network) and pass `sidecar_initial_validation`.
-// This exercises the serde/CLI path — NOT the in-code struct-literal
-// `initial_document` shortcut used by `test_sidecar_initial_validation`.
+// `{"genesisDocument": <intermediate placeholder doc>}`. `resolve_external`
+// must accept the genesis document by its hash and bridge it into the initial
+// document, substituting the DID and using the DID's OWN network.
 #[test]
 fn resolve_external_bridges_genesis_document_from_serde_path() {
     let other = read_vendor_copy("regtest/x1/q26jeds9/other.json");
@@ -52,16 +16,11 @@ fn resolve_external_bridges_genesis_document_from_serde_path() {
         .unwrap();
 
     // Deserialize the sidecar from the wire form. This is the exact shape a CLI
-    // `--sidecar-out` writes and `resolve --sidecar` reads back: the serde path
-    // leaves `initial_document` None and only fills `genesis_document`.
+    // `--sidecar-out` writes and `resolve --sidecar` reads back.
     let sidecar = SidecarData::from_json_value(json!({
         "genesisDocument": other["genesisDocument"].clone(),
     }))
     .unwrap();
-    assert!(
-        sidecar.initial_document.is_none(),
-        "serde path must leave initial_document None; the bridge must build it from genesis_document"
-    );
     assert!(sidecar.genesis_document.is_some());
 
     let resolution_options = ResolutionOptions {
@@ -546,125 +505,32 @@ fn a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve() {
     }
 }
 
-/// The in-memory `initial_document` shortcut recovers the genesis
-/// document by replacing the initial document's own `id` with the
-/// placeholder. An initial document built from a DID's genesis document
-/// with another DID substituted therefore hashes to the DID's genesis
-/// bytes; it is refused by its `id`, as `INVALID_DID_DOCUMENT`. The same
-/// genesis document substituted with the DID itself is accepted.
+/// The genesis bytes commit to the document as created, with its
+/// placeholders. The same document already substituted, with the DID itself or
+/// with another one, is a different document: shipped as `genesisDocument` it
+/// is refused by its hash, `INVALID_OPTIONS` (resolve.md:86), and nothing
+/// reverses the substitution to find the committed one in it.
 #[test]
-fn sidecar_initial_validation_refuses_an_initial_document_whose_id_is_another_did() {
+fn an_already_substituted_genesis_document_is_refused_by_its_hash() {
     let genesis = genesis_with_placeholder_in_an_endpoint();
     let did = x1_did_over(&genesis);
-    let other: Did = OTHER_X1_DID.parse().expect("a valid did:btcr2 identifier");
-    let intermediate = IntermediateDocument::from_json_value(genesis, Network::Regtest)
-        .expect("the genesis document is structurally valid");
-    let shortcut = |initial: InitialDocument| {
-        let resolution_options = ResolutionOptions {
-            sidecar_data: Some(SidecarData {
-                initial_document: Some(initial),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        InitialDocument::from_did(&did, &resolution_options)
-    };
+    let resolved =
+        resolve_genesis(&did, genesis.clone()).expect("the document as created resolves");
+    assert_eq!(resolved.fields.id, did);
 
-    let own = intermediate
-        .clone()
-        .into_initial(&did)
-        .expect("the genesis document substituted with its own DID");
-    let accepted = shortcut(own).expect("an initial document of this DID is accepted");
-    assert_eq!(accepted.fields.id, did);
-
-    let substituted = intermediate
-        .into_initial(&other)
-        .expect("the genesis document substituted with another DID names that DID");
-    assert_eq!(
-        IntermediateDocument::from_initial(&substituted)
-            .expect("the substitution reverses")
-            .hash()
-            .expect("I-JSON"),
-        did.hash_unchecked(),
-        "the reversal recovers the genesis document this DID commits to"
-    );
-    let result = shortcut(substituted);
-    let Err(e) = result else {
-        panic!("expected InvalidDidDocument, got {result:?}");
-    };
-    assert_eq!(e.code(), ErrorCode::InvalidDidDocument, "{e:?}");
-    let detail = e.detail();
-    assert!(detail.contains(OTHER_X1_DID), "{detail}");
-    assert!(detail.contains(did.encode()), "{detail}");
-}
-
-// `sidecar_initial_validation` recomputes the intermediate-document hash from
-// the supplied initial document and rejects it when that hash does not equal
-// the External `genesisBytes`. Here the bound initial document is correct; the
-// only divergence is a deliberately corrupted hash argument (one byte flipped
-// in the External genesisBytes), so the failure is isolated to the hash check
-// and the error must be `InvalidOptions` (resolve.md:86).
-#[test]
-fn test_sidecar_initial_validation_hash_mismatch() {
-    let other = read_vendor_copy("regtest/x1/q26jeds9/other.json");
-
-    let did: Did = "did:btcr2:x1q26jeds9at48fu5jvpya5s88eqpzne77sp6zlrr9v5dtg7jppa08uhacp3f"
-        .parse()
-        .unwrap();
-
-    let intermediate =
-        IntermediateDocument::from_json_value(other["genesisDocument"].clone(), Network::Regtest)
-            .unwrap();
-    let initial_doc = intermediate.into_initial(&did).unwrap();
-
-    // Flip one byte of the genuine External genesisBytes so the only thing
-    // wrong is the hash passed to validation.
-    let mut wrong_bytes = *did.hash_unchecked().as_bytes();
-    wrong_bytes[0] ^= 0xff;
-    let wrong = Sha256Hash::from(wrong_bytes);
-
-    let result = initial_doc.sidecar_initial_validation(&did, wrong);
-    assert!(
-        matches!(&result, Err(e) if e.code() == ErrorCode::InvalidOptions),
-        "hash mismatch must error InvalidOptions, got: {result:?}"
-    );
-}
-
-// The sidecar hash-mismatch detail surfaced into
-// `didResolutionMetadata` must be a real, human-readable string — never the
-// shipped `TODO` placeholder. This test is fixture-free (it builds the initial
-// document deterministically via `source_documents`) so the content assertion
-// always runs, and it drives the same `hash_bytes != hash` branch by passing a
-// deliberately corrupted hash. It asserts the variant (`InvalidOptions`,
-// resolve.md:86) and that the detail is non-empty and contains no `TODO`.
-#[test]
-fn sidecar_initial_validation_mismatch_detail_is_real_and_todo_free() {
-    let (did, _vm_id, initial, _document) = source_documents();
-
-    // The genuine intermediate hash of `initial`; flip one byte so the only
-    // divergence is the hash argument and the mismatch branch is exercised.
-    let mut wrong_bytes = *IntermediateDocument::from_initial(&initial)
-        .expect("the initial document reverses to its genesis document")
-        .hash()
-        .unwrap()
-        .as_bytes();
-    wrong_bytes[0] ^= 0xff;
-    let wrong = Sha256Hash::from(wrong_bytes);
-
-    let result = initial.sidecar_initial_validation(&did, wrong);
-    let Err(e) = result else {
-        panic!("hash mismatch must error InvalidOptions, got: {result:?}");
-    };
-    assert_eq!(e.code(), ErrorCode::InvalidOptions, "{e:?}");
-    let detail = e.detail();
-    assert!(
-        !detail.is_empty(),
-        "the sidecar mismatch detail must be non-empty"
-    );
-    assert!(
-        !detail.contains("TODO"),
-        "the sidecar mismatch detail must not contain the TODO placeholder, got: {detail:?}"
-    );
+    for substitute in [did.encode(), OTHER_X1_DID] {
+        let text = serde_json::to_string(&genesis).expect("the genesis serializes");
+        let substituted = replace_text(&text, DID_PLACEHOLDER, substitute)
+            .expect("the substituted text is a document");
+        assert_eq!(substituted["id"], substitute);
+        let err = resolve_genesis(&did, substituted).expect_err(substitute);
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+        assert!(
+            err.detail()
+                .starts_with("the genesisDocument does not match the DID's genesis hash"),
+            "{err:?}"
+        );
+    }
 }
 
 /// An external vector's first-update `sourceHash` is the hash of the
@@ -782,8 +648,8 @@ fn resolve_external_accepts_a_genesis_with_no_beacon_service() {
     .expect("an external id type encodes to a valid DID");
 
     // Drive the production serde/CLI sidecar path: a `SidecarData` deserialized
-    // from the wire form leaves `initial_document` None and fills
-    // `genesis_document`, so `resolve_external` bridges it via `into_initial`.
+    // from the wire form fills `genesis_document`, which `resolve_external`
+    // bridges via `into_initial`.
     let sidecar = SidecarData::from_json_value(value).unwrap();
     assert!(sidecar.genesis_document.is_some());
     let resolution_options = ResolutionOptions {
@@ -851,7 +717,9 @@ fn expect_invalid_did_document(result: Result<InitialDocument, Btcr2Error>) -> S
 fn from_did_rejects_an_external_genesis_past_the_size_bound_before_substitution() {
     let (genesis, intermediate) = oversized_intermediate();
     let did = x1_did_for(&intermediate);
-    let msg = expect_invalid_did_document(resolve_genesis(&did, genesis));
+    let err = resolve_genesis(&did, genesis).expect_err("the genesis is past the size bound");
+    assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+    let msg = err.rendered_detail();
     assert!(msg.contains("before placeholder substitution"), "{msg}");
     assert!(msg.contains("exceeds 262144 bytes"), "{msg}");
 }
@@ -866,10 +734,9 @@ fn from_did_rejects_an_external_genesis_that_substitution_pushes_past_the_size_b
 }
 
 /// A shipped genesis that is both oversized and has a hash other than the
-/// DID's genesis bytes is `INVALID_OPTIONS` (resolve.md:86): the hash is
-/// judged first.
+/// DID's genesis bytes is `INVALID_OPTIONS` for its size: it is not hashed.
 #[test]
-fn from_did_judges_the_genesis_hash_before_the_size_bound() {
+fn from_did_judges_the_size_bound_before_the_genesis_hash() {
     let small = IntermediateDocument::from_json_value(
         genesis_with_placeholder_in_an_endpoint(),
         Network::Regtest,
@@ -878,10 +745,98 @@ fn from_did_judges_the_genesis_hash_before_the_size_bound() {
     let (did, _) = InitialDocument::from_external_intermediate(small, None, Some(Network::Regtest))
         .expect("the small genesis mints an x1 DID");
     let (oversized, _) = oversized_intermediate();
-    let err = resolve_genesis(&did, oversized).expect_err("the genesis does not match");
+    let err = resolve_genesis(&did, oversized).expect_err("the genesis is past the size bound");
     let details = err.problem_details();
     let kind = details["type"].as_str().expect("type is a string");
     assert!(kind.ends_with("#INVALID_OPTIONS"), "{kind}");
+    let breach = crate::error::assert_keeps_cause::<crate::limits::LimitBreach>(&err);
+    assert_eq!(*breach, SIZE_BREACH);
+}
+
+/// The detail of a genesis document past a bound before substitution.
+const PAST_BOUND: &str =
+    "the genesis document is past a document bound before placeholder substitution";
+
+const SIZE_BREACH: crate::limits::LimitBreach = crate::limits::LimitBreach::Size {
+    limit: crate::limits::MAX_DOCUMENT_BYTES,
+};
+const DEPTH_BREACH: crate::limits::LimitBreach = crate::limits::LimitBreach::Depth {
+    limit: crate::limits::MAX_DOCUMENT_DEPTH,
+};
+
+/// A sidecar `genesisDocument` given as a value has passed no scan of its
+/// text, so the core bounds it itself, before its numbers, its hash and its
+/// shape: past a bound it is `INVALID_OPTIONS`, whether or not it is the
+/// document the DID commits to.
+#[test]
+fn a_sidecar_genesis_past_a_bound_is_invalid_options_whatever_its_hash() {
+    let (oversized, _) = oversized_intermediate();
+    let mut oversized_with_a_number = oversized.clone();
+    oversized_with_a_number["n"] = json!(9_007_199_254_740_993u64);
+    let array: Value =
+        serde_json::from_str(&format!("{}{}", "[".repeat(65), "]".repeat(65))).expect("JSON");
+    let another = x1_did_over(&genesis_with_placeholder_in_an_endpoint());
+    for (name, genesis, expected) in [
+        ("oversized", oversized, SIZE_BREACH),
+        ("65 deep", genesis_at_depth(65), DEPTH_BREACH),
+        ("68 deep", genesis_at_depth(68), DEPTH_BREACH),
+        ("80 deep", genesis_at_depth(80), DEPTH_BREACH),
+        (
+            "oversized and holding 2^53 + 1",
+            oversized_with_a_number,
+            SIZE_BREACH,
+        ),
+        ("an array 65 deep", array, DEPTH_BREACH),
+    ] {
+        for did in [&x1_did_over(&genesis), &another] {
+            let err = resolve_genesis(did, genesis.clone()).expect_err(name);
+            assert_eq!(err.code(), ErrorCode::InvalidOptions, "{name}: {err:?}");
+            assert_eq!(err.detail(), PAST_BOUND, "{name}");
+            let breach = crate::error::assert_keeps_cause::<crate::limits::LimitBreach>(&err);
+            assert_eq!(*breach, expected, "{name}");
+        }
+    }
+}
+
+/// At the depth bound itself the genesis document is hashed and judged by its
+/// hash: the one the DID commits to resolves, and any other is the hash
+/// mismatch.
+#[test]
+fn a_sidecar_genesis_at_the_depth_bound_is_judged_by_its_hash() {
+    let genesis = genesis_at_depth(crate::limits::MAX_DOCUMENT_DEPTH);
+    let did = x1_did_over(&genesis);
+    let resolved = resolve_genesis(&did, genesis.clone()).expect("within the bounds");
+    assert_eq!(resolved.fields.id, did);
+
+    let another = x1_did_over(&genesis_with_placeholder_in_an_endpoint());
+    let err = resolve_genesis(&another, genesis).expect_err("another document");
+    assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+    assert!(
+        err.detail()
+            .starts_with("the genesisDocument does not match the DID's genesis hash"),
+        "{err:?}"
+    );
+}
+
+/// Creation past a bound is the document's fault, not an option's:
+/// `INVALID_DID_DOCUMENT` with the breach as its cause, and no DID.
+#[test]
+fn from_external_intermediate_keeps_the_bound_it_refused_as_the_cause() {
+    for (genesis, expected) in [
+        (oversized_intermediate().0, SIZE_BREACH),
+        (genesis_at_depth(65), DEPTH_BREACH),
+    ] {
+        let intermediate = IntermediateDocument::from_json_value(genesis, Network::Regtest)
+            .expect("the genesis parses as an intermediate document");
+        let err =
+            InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest))
+                .map(|(did, _)| did)
+                .expect_err("the genesis is past a bound");
+        assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{err:?}");
+        assert_eq!(err.detail(), PAST_BOUND);
+        let breach = crate::error::assert_keeps_cause::<crate::limits::LimitBreach>(&err);
+        assert_eq!(*breach, expected);
+    }
 }
 
 #[test]

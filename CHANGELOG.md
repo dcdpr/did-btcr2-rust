@@ -418,6 +418,55 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Changed
 
+- **Breaking:** `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: a
+  sidecar `genesisDocument` past the document size or depth bound is
+  `INVALID_OPTIONS`, refused before it is hashed and with the `LimitBreach` as
+  its source; the HTTP binding answers 400. One whose hash is the DID's genesis
+  bytes was `INVALID_DID_DOCUMENT` (500); one with another hash keeps its code
+  and now names the bound. The bounds are this implementation's own, and without
+  the hash it is not known whether the document is the DID's. A genesis document
+  fetched by its hash, one that placeholder substitution pushes past the size
+  bound, and creation stay `INVALID_DID_DOCUMENT`. This supersedes "A genesis
+  document within the envelope is still judged by its hash first" below.
+- `did-btcr2`: `Document::construct_signed_update` and `Document::deactivate`
+  verify the update's proof, by the verifier resolution uses, before they return
+  the update. A proof that does not verify is `INVALID_DID_UPDATE`, so a faulty
+  signature cannot reach a beacon.
+- `did-btcr2`: a signed update whose proof lacks `@context` is refused when it is
+  applied rather than when it is parsed, with the same code,
+  `INVALID_DID_UPDATE`. A proof `@context` that is `null`, or is not an array of
+  strings, still does not parse.
+- **Breaking:** `did-btcr2`: a proof that invokes an ambiguous verification
+  method id is `INVALID_DID_UPDATE`, on resolution and on construction; the
+  first match was used. An id is ambiguous when the methods that
+  `capabilityInvocation` gives for it differ in `type`, `controller` or
+  `publicKeyMultibase`, or when a reference finds no method beside an embedded
+  method with the id. A reference beside an embedded copy of its method can
+  still be invoked. As this implementation's own rule, constructing an update
+  that introduces such an id, or an id with two methods that are different as
+  JSON, is `INVALID_DID_UPDATE`, and creating an `x1` DID over a genesis
+  document that has one is `INVALID_DID_DOCUMENT`; both still resolve.
+- **Breaking:** `did-btcr2`: a DID document that repeats an entry of
+  `verificationMethod`, of a verification relationship (`keyAgreement`
+  included), of `service`, of `alsoKnownAs` or of its own `controller`, or that
+  repeats a service `id`, does not parse. DID Core defines these properties as
+  sets, and Controlled Identifiers 1.0 section 2.1.4 forbids two services with
+  one `id`. References and service ids are compared after they are resolved
+  against the document's `id`, so `#key` beside `<did>#key` is a repeat;
+  embedded methods and services are compared as JSON, and `alsoKnownAs` and
+  `controller` strings as written. In a genesis document this is
+  `INVALID_DID_DOCUMENT`; in the result of an update, applied or constructed, it
+  is `INVALID_DID_UPDATE`. Two different methods with one `id`, an embedded
+  method beside a reference to its `id`, and a non-beacon service without an
+  `id` still parse.
+- `did-btcr2`: an update whose `targetVersionId` is at least 2^63 and below 2^64
+  is read when a double holds the integer exactly, so a version gap of that size
+  is `LATE_PUBLISHING`; it was `INVALID_DID_UPDATE`. An integer no double holds
+  exactly, 2^64 - 1 among them, is still `INVALID_DID_UPDATE`.
+- `did-btcr2`: where a DID document needs a JSON object (the document itself, a
+  service, a verification method) and has another value, the error's source and
+  the problem details `detail` say that the value is not an object. They said
+  that a key does not exist. The code is unchanged.
 - `did-btcr2-resolver-http`: a log line keeps at most the first 1024 characters
   of the request-target, the method and the `Accept` header, and the error chain
   behind a 500 or a 503 at most its first 4096; a longer text ends in the escaped
@@ -569,10 +618,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   from content the caller supplies (CAS) is checked for a JSON object before
   its hash, and every fault, text that is not JSON and a JSON Document Hash
   other than the genesis bytes included, is `INVALID_DID_DOCUMENT` (was
-  `INVALID_DID`). The in-memory `initial_document` sidecar shortcut's hash
-  mismatch is `INVALID_OPTIONS`. In the HTTP binding a sidecar mismatch stays
-  400 and a bad CAS Genesis Document is 500 (was 400). A Genesis Document found
-  nowhere is still `NOT_FOUND`.
+  `INVALID_DID`). In the HTTP binding a sidecar mismatch stays 400 and a bad CAS
+  Genesis Document is 500 (was 400). A Genesis Document found nowhere is still
+  `NOT_FOUND`.
 - `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: sidecar text whose
   `genesisDocument` repeats a member name, or nests past the sidecar's depth
   envelope, is `INVALID_OPTIONS` (was `INVALID_DID_DOCUMENT`): the hash of a
@@ -1158,9 +1206,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   instead of its index among the document's beacons. Ids are compared as
   resolved against the DID of the document that declared them, so a relative
   id from another DID's document names no beacon here. `Error::NoBeacon` is
-  now `NoBeacon { id }` and names that id, and the new
-  `Error::DuplicateBeacon { id }` refuses an id the document declares twice;
-  both are raised before any request.
+  now `NoBeacon { id }` and names that id; it is raised before any request.
 - `did-btcr2-cli`: `--help` and `--version` name the binary, `did-btcr2`,
   where they named the package, `did-btcr2-cli`, and both print to stdout
   (`--version` printed to stderr), ending in one newline with no blank line
@@ -1326,15 +1372,16 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   an update that added, removed or reordered beacon services the CLI could
   announce on another beacon. A request that matches two beacons is refused
   with every matching id listed, once per service, in a form `--beacon`
-  accepts; an id the document declares more than once is listed more than
-  once and names none of its beacons. One that matches nothing is refused. The refusals quote
-  the value and the ids as escaped string literals. Without the flag
-  the type is `P2WPKH`, and the refusals say the value was the default.
+  accepts. One that matches nothing is refused. The refusals quote the value
+  and the ids as escaped string literals. Without the flag the type is
+  `P2WPKH`, and the refusals say the value was the default.
 - `did-btcr2`: when a dependent enables serde_json's `arbitrary_precision`
   feature, a number with no finite double value (such as `1e400`) in a signed
   update, sidecar data or a DID document is refused as not I-JSON
-  (`INVALID_DID_UPDATE` or `INVALID_DID_DOCUMENT`)
-  instead of panicking when it is hashed.
+  (`INVALID_DID_UPDATE`, `INVALID_DID_DOCUMENT`, or `INVALID_OPTIONS` for a
+  sidecar `genesisDocument`) instead of panicking when it is hashed.
+  `limits::jcs_len` and `limits::check_document` measure such a number by its
+  literal.
 - `did-btcr2`: an update whose JSON Patch carries an operation that is not a
   JSON object is refused as `INVALID_DID_UPDATE`, whose source, a
   `PatchShapeError`, names its index. The JSON Patch parser also read

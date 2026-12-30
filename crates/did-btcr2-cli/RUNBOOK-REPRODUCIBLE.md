@@ -242,14 +242,14 @@ funded UTXO from step 2 and broadcasts — it is user-run, and the output below 
 SAMPLE. Even `--dry-run` performs the funding GETs, so it too needs a funded
 beacon.
 
-`patch.json` (add a value to `assertionMethod`):
+`patch.json` (remove `capabilityDelegation`, a verification relationship this DID
+does not use; updates are signed under `capabilityInvocation`):
 
 ```json
 [
   {
-    "op": "add",
-    "path": "/assertionMethod/-",
-    "value": "did:btcr2:k1q5p8n0nx0muaewav2ksx99wwsu9swq5mlndjmn3gm9vl9q2mzmup0xqr4e30t#initialKey"
+    "op": "remove",
+    "path": "/capabilityDelegation"
   }
 ]
 ```
@@ -303,7 +303,7 @@ SAMPLE output (depends on a real broadcast — not captured here):
 {
   "didDocument": {
     "id": "did:btcr2:k1q5p8n0nx0muaewav2ksx99wwsu9swq5mlndjmn3gm9vl9q2mzmup0xqr4e30t",
-    "//": "assertionMethod now includes the added entry from patch.json"
+    "//": "other fields omitted; patch.json removed capabilityDelegation"
   },
   "didDocumentMetadata": {
     "deactivated": false,

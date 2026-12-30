@@ -115,12 +115,13 @@ from the DID alone.
 Apply an RFC-6902 JSON Patch through a beacon-signal transaction. This spends the UTXO from
 Step 2 and broadcasts for real.
 
-Write a patch appending the DID's own key reference to `assertionMethod`:
+Write a patch that removes `capabilityDelegation`, a verification relationship this DID does
+not use (updates are signed under `capabilityInvocation`):
 
 ```bash
 cat > ./patch.json <<EOF
 [
-  { "op": "add", "path": "/assertionMethod/-", "value": "${DID}#initialKey" }
+  { "op": "remove", "path": "/capabilityDelegation" }
 ]
 EOF
 ```
@@ -170,11 +171,10 @@ cargo run -q -p did-btcr2-cli -- resolve --sidecar ./update-v2.sidecar.json \
 {
   "didDocument": {
     "id": "did:btcr2:k1q5p…",
-    "assertionMethod": [
-      "did:btcr2:k1q5p…#initialKey",
-      "did:btcr2:k1q5p…#initialKey"
-    ],
-    "//": "other fields omitted"
+    "assertionMethod": ["did:btcr2:k1q5p…#initialKey"],
+    "authentication": ["did:btcr2:k1q5p…#initialKey"],
+    "capabilityInvocation": ["did:btcr2:k1q5p…#initialKey"],
+    "//": "@context / service / verificationMethod omitted; there is no capabilityDelegation"
   },
   "didDocumentMetadata": { "deactivated": false, "versionId": "2" },
   "didResolutionMetadata": {

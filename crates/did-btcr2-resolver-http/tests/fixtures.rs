@@ -25,14 +25,13 @@
 //! - the record names both identifiers verbatim, carries the two custody
 //!   statements, the exact `NOT_FOUND` type URI and the
 //!   `MISSING_GENESIS_DOCUMENT` code and type URI, and holds no 64-hex token
-//!   above the `## 7.` heading; below it (the funded mutinynet demo DIDs) a
+//!   above the `## 7.` heading; below it (the funded mutinynet demo DID) a
 //!   64-hex token is a transaction id and must sit on a line that says `txid`;
-//! - the demo section records exactly two DIDs, both mutinynet / version 1 / `k1`,
-//!   under an `updated` and a `deactivated` subsection with their custody
-//!   statements, with at least six labelled txids and no txid bullet that
-//!   quotes anything but a 64-hex token;
-//! - the committed sidecar `demo/updated-v2.sidecar.json` parses as the core's
-//!   `SidecarData`, holds one update, and names the updated DID;
+//! - the demo section records exactly one DID, mutinynet / version 1 / `k1`, under
+//!   a `deactivated` subsection with its custody statement, with at least six
+//!   labelled txids and no txid bullet that quotes anything but a 64-hex token;
+//!   the retired demo DID is named there without its `did:btcr2:` prefix, so it is
+//!   not one of the recorded DIDs;
 //! - the minted fixture `fixtures/chain/minted/clean-rotating-beacons.json` holds
 //!   the DID the `deactivated` record names, on the network, at the tip, with the
 //!   signal txids and heights and the end state (`versionId "4"`, deactivated)
@@ -45,12 +44,10 @@
 //! The token extractors have their own negative cases below, so the guard cannot
 //! pass by extracting nothing.
 
-use did_btcr2::document::SidecarData;
 use did_btcr2::identifier::{Did, DidVersion, IdType, Network};
 
 const CONFIG: &str = include_str!("../w3c/localConfig.cjs");
 const RECORD: &str = include_str!("../FIXTURES.md");
-const DEMO_SIDECAR: &str = include_str!("../demo/updated-v2.sidecar.json");
 const CLEAN_FIXTURE: &str =
     include_str!("../../../fixtures/chain/minted/clean-rotating-beacons.json");
 const CAPTURE_RUNBOOK: &str = include_str!("../../chain-capture/RUNBOOK.md");
@@ -60,7 +57,7 @@ const CAPTURE_RUNBOOK: &str = include_str!("../../chain-capture/RUNBOOK.md");
 // (`DEPLOY.md`, "Cleanup").
 
 /// The heading that separates the unfunded, secret-free mainnet fixtures from the funded
-/// mutinynet demo DIDs whose records legitimately carry transaction ids.
+/// mutinynet demo DID, whose record legitimately carries transaction ids.
 const DEMO_HEADING: &str = "\n## 7. mutinynet demo DIDs";
 
 /// The first 64-hex token in `text`, labelled or not.
@@ -335,7 +332,7 @@ fn demo_section() -> &'static str {
         .1
 }
 
-/// The two demo DIDs, sorted and deduplicated, each parsed and round-tripped.
+/// The DIDs the demo section records, sorted and deduplicated, each parsed and round-tripped.
 fn demo_dids() -> Vec<(&'static str, Did)> {
     let mut dids = btcr2_dids(demo_section());
     dids.sort_unstable();
@@ -359,11 +356,6 @@ fn heading_did(heading: &str) -> &'static str {
         .unwrap_or_else(|| panic!("the `{heading}` heading names a DID: {line:?}"))
 }
 
-/// The DID named in the `### 7.1 updated` heading.
-fn updated_did() -> &'static str {
-    heading_did("### 7.1 updated")
-}
-
 /// The DID named in the `### 7.2 deactivated` heading.
 fn deactivated_did() -> &'static str {
     heading_did("### 7.2 deactivated")
@@ -380,14 +372,23 @@ fn deactivated_record() -> &'static str {
 }
 
 #[test]
-fn demo_section_records_two_mutinynet_k1_dids_with_labelled_txids() {
+fn demo_section_records_one_mutinynet_k1_did_with_labelled_txids() {
     let below = demo_section();
     let dids = demo_dids();
     assert_eq!(
         dids.len(),
-        2,
-        "the demo section names exactly two DIDs: {:?}",
+        1,
+        "the demo section names exactly one DID: {:?}",
         dids.iter().map(|(t, _)| *t).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        dids[0].0,
+        deactivated_did(),
+        "the one recorded DID is the deactivated one"
+    );
+    assert!(
+        below.contains("k1q5pdy265"),
+        "the demo section says what became of the retired DID"
     );
     for (token, did) in &dids {
         let c = did.components();
@@ -403,8 +404,8 @@ fn demo_section_records_two_mutinynet_k1_dids_with_labelled_txids() {
     let labelled = txid_lines.iter().filter(|l| any_hex64(l).is_some()).count();
     assert!(
         labelled >= 6,
-        "at least six txid lines carry a 64-hex token (one funding + one update for the updated \
-         DID, three funding + two updates + one deactivate for the deactivated one), got {labelled}"
+        "at least six txid lines carry a 64-hex token (three funding, two updates and one \
+         deactivate, all in 7.2), got {labelled}"
     );
     // A bullet that labels a txid and quotes a value (backticks) must quote a real one; the
     // §7 intro and a bullet that only introduces a list may say `txid` without a token.
@@ -417,55 +418,12 @@ fn demo_section_records_two_mutinynet_k1_dids_with_labelled_txids() {
             "a txid bullet that quotes a value quotes a 64-hex token: {line:?}"
         );
     }
-    for needle in [
-        "### 7.1 updated",
-        "### 7.2 deactivated",
-        "The secret is kept",
-        "The key is a throwaway",
-    ] {
+    for needle in ["### 7.2 deactivated", "The key is a throwaway"] {
         assert!(
             below.contains(needle),
             "the demo section contains `{needle}`"
         );
     }
-    let updated_at = below.find("### 7.1 updated").expect("7.1");
-    let deactivated_at = below.find("### 7.2 deactivated").expect("7.2");
-    assert!(updated_at < deactivated_at, "7.1 precedes 7.2");
-}
-
-#[test]
-fn demo_sidecar_parses_and_names_the_updated_did() {
-    let parsed = serde_json::from_str::<SidecarData>(DEMO_SIDECAR);
-    assert!(
-        parsed.is_ok(),
-        "the demo sidecar parses: {:?}",
-        parsed.err()
-    );
-    let raw: serde_json::Value =
-        serde_json::from_str(DEMO_SIDECAR).expect("the demo sidecar is JSON");
-    assert_eq!(
-        raw["updates"].as_array().map(Vec::len),
-        Some(1),
-        "the demo sidecar holds exactly one update"
-    );
-    let updated = updated_did();
-    let did: Did = updated
-        .parse()
-        .unwrap_or_else(|e| panic!("`{updated}` parses: {e}"));
-    assert_eq!(did.components().network(), Network::Mutinynet);
-    assert!(
-        DEMO_SIDECAR.contains(updated),
-        "the demo sidecar names the updated DID `{updated}`"
-    );
-    assert!(
-        demo_dids().iter().any(|(t, _)| *t == updated),
-        "the updated DID is one of the demo section's DIDs"
-    );
-    assert_eq!(
-        any_hex64(DEMO_SIDECAR),
-        None,
-        "the sidecar holds no 64-hex token (a secret)"
-    );
 }
 
 /// The minted fixture is the DID the `deactivated` record describes, and the record
@@ -484,10 +442,9 @@ fn minted_fixture_is_the_deactivated_demo_did() {
         .parse()
         .unwrap_or_else(|e| panic!("`{deactivated}` parses: {e}"));
     assert_eq!(did.components().network(), Network::Mutinynet);
-    assert_ne!(deactivated, updated_did(), "the two demo DIDs differ");
     assert!(
         demo_dids().iter().any(|(t, _)| *t == deactivated),
-        "the deactivated DID is one of the demo section's DIDs"
+        "the deactivated DID is recorded in the demo section"
     );
 
     assert_eq!(

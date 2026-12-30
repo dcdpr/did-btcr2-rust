@@ -17,7 +17,7 @@ fn echoed_document_and_update_text_is_bounded() {
     let (did, vm_id, _initial, document) = source_documents();
     let version = NonZeroU64::new(2).expect("2 is non-zero");
     let signed = document
-        .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+        .construct_signed_update(benign_patch(), version, &vm_id, source_secret_key())
         .expect("a valid signed update is produced");
 
     let failing: Patch =
@@ -32,10 +32,60 @@ fn echoed_document_and_update_text_is_bounded() {
     let signing_method = |member: &str| {
         let mut source = document_json(&did, &vm_id);
         source["verificationMethod"][0][member] = json!(long);
-        InitialDocument::from_json_value(source)
+        let mut target = InitialDocument::from_json_value(source).expect("the document parses");
+        apply_by_hand_with(
+            &mut target,
+            &vm_id,
+            &benign_patch(),
+            2,
+            &source_secret_key(),
+        )
+        .expect_err("the signing method is refused")
+    };
+    // `json` with two different methods under the long id, a relative path.
+    let shared_id = |json: &Value| {
+        let mut json = json.clone();
+        let method = |key: &str| {
+            json!({
+                "id": long, "type": "Multikey", "controller": json["id"], "publicKeyMultibase": key
+            })
+        };
+        json["verificationMethod"] =
+            json!([json["verificationMethod"][0], method("zA"), method("zB")]);
+        json
+    };
+    // `json` with a reference that finds nothing beside an embedded method.
+    let dangling_beside_embedded = |json: &Value| {
+        let mut json = json.clone();
+        let mut method = json["verificationMethod"][0].clone();
+        method["id"] = json!(long);
+        json["capabilityInvocation"] = json!([json["authentication"][0], long, method]);
+        json
+    };
+    let invoked = || {
+        InitialDocument::from_json_value(dangling_beside_embedded(&document_json(&did, &vm_id)))
             .expect("the document parses")
-            .apply_update(&signed, &AnnouncingBlock::fixed())
-            .expect_err("the signing method is refused")
+            .fields
+            .invoking_public_key(&long)
+            .expect_err("the id is ambiguous")
+    };
+    let constructed = |change: &dyn Fn(&Value) -> Value| {
+        let source = document_json(&did, &vm_id);
+        let patch = serde_json::from_value(json!([
+            { "op": "replace", "path": "", "value": change(&source) }
+        ]))
+        .expect("a valid patch");
+        Document::from_json_value(source)
+            .expect("the document parses")
+            .construct_signed_update(patch, version, &vm_id, source_secret_key())
+            .expect_err("the updated document is refused")
+    };
+    let created = |change: &dyn Fn(&Value) -> Value| {
+        let genesis = change(&genesis_with_placeholder_in_an_endpoint());
+        let intermediate = IntermediateDocument::from_json_value(genesis, Network::Regtest)
+            .expect("the genesis document parses");
+        InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest))
+            .expect_err("the genesis document is refused")
     };
     let document_with = |member: &str, value: Value| {
         let mut source = document_json(&did, &vm_id);
@@ -78,10 +128,58 @@ fn echoed_document_and_update_text_is_bounded() {
             ", not the DID",
         ),
         (
+            "an ambiguous id a proof invokes",
+            invoked(),
+            ErrorCode::InvalidDidUpdate,
+            "does not give one verification method for it",
+        ),
+        (
+            "an id an update would give two methods",
+            constructed(&shared_id),
+            ErrorCode::InvalidDidUpdate,
+            "would have more than one verification method with the id",
+        ),
+        (
+            "an id an update would make ambiguous to invoke",
+            constructed(&dangling_beside_embedded),
+            ErrorCode::InvalidDidUpdate,
+            "would be ambiguous to invoke in the updated DID document",
+        ),
+        (
+            "an id a genesis document gives two methods",
+            created(&shared_id),
+            ErrorCode::InvalidDidDocument,
+            "the genesis document has more than one verification method with the id",
+        ),
+        (
+            "an id ambiguous to invoke in a genesis document",
+            created(&dangling_beside_embedded),
+            ErrorCode::InvalidDidDocument,
+            "is ambiguous to invoke in the genesis document",
+        ),
+        (
             "the controller of a document",
             document_with("controller", json!(long)),
             ErrorCode::InvalidDidDocument,
             "does not conform to DID syntax",
+        ),
+        (
+            "a repeated entry of a document",
+            document_with("authentication", json!([long, long])),
+            ErrorCode::InvalidDidDocument,
+            "` more than once",
+        ),
+        (
+            "a repeated service id of a document",
+            document_with(
+                "service",
+                json!([
+                    { "id": long, "type": "LinkedDomains" },
+                    { "id": long, "type": "LinkedDomains" },
+                ]),
+            ),
+            ErrorCode::InvalidDidDocument,
+            "more than one service has the id",
         ),
         (
             "the method name of a document's id",

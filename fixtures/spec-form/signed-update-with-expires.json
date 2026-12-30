@@ -7,9 +7,8 @@
   ],
   "patch": [
     {
-      "op": "add",
-      "path": "/assertionMethod/-",
-      "value": "did:btcr2:k1q5pf38qtwm94vwt3lhymauc7cpkr2c8nyjwka609mq79wcj4jms97mc0qw8ku#initialKey"
+      "op": "remove",
+      "path": "/capabilityDelegation"
     }
   ],
   "proof": {
@@ -24,11 +23,11 @@
     "cryptosuite": "bip340-jcs-2025",
     "expires": "2023-11-14T23:13:20Z",
     "proofPurpose": "capabilityInvocation",
-    "proofValue": "z5mnjhdJvpbXGt5AEuyHH3JVS74KrWap3cf1d27xZoUcuB7EhaGQFN33qKRZM2T2RyDb4E3q6oaMX4EKJhxoF2JmA",
+    "proofValue": "z2rrbL62uQpMqD63wH4yGiYPBqDqokyo3PhoXUZYht1BmKu2Bcj3FEwHKeHihKZqRWuuyBSbA7CmpV3FzdhnjCYsU",
     "type": "DataIntegrityProof",
     "verificationMethod": "did:btcr2:k1q5pf38qtwm94vwt3lhymauc7cpkr2c8nyjwka609mq79wcj4jms97mc0qw8ku#initialKey"
   },
   "sourceHash": "AVNd7oNqPcesM1o_lbgiAaIIga4fS-jzcx8dJtO_BHo",
-  "targetHash": "C_708H68nLaXKhNCFHzIk4pIDvB5AjpenmkgSj2aioA",
+  "targetHash": "0GVUQvIeODAdg7sS2aViDC4HJYHp8k-RRJbfFKX2svA",
   "targetVersionId": 2
 }

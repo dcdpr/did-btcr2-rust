@@ -404,15 +404,15 @@ on-chain-vs-sidecar update flow and the `x1` external-creation lifecycle.
 > runnable, funded, end-to-end write walkthrough (with a faucet), see
 > **[RUNBOOK.md](./RUNBOOK.md)**. The snippets below show the command shape only.
 
-The patch is an RFC-6902 JSON Patch. For example, `patch.json` adding a
-verification method to `assertionMethod`:
+The patch is an RFC-6902 JSON Patch. For example, this `patch.json` removes
+`capabilityDelegation`, a verification relationship the DID does not use (updates
+are signed under `capabilityInvocation`):
 
 ```json
 [
   {
-    "op": "add",
-    "path": "/assertionMethod/-",
-    "value": "did:btcr2:k1qvp8n0nx0muaewav2ksx99wwsu9swq5mlndjmn3gm9vl9q2mzmup0xqmxnpr4#initialKey"
+    "op": "remove",
+    "path": "/capabilityDelegation"
   }
 ]
 ```

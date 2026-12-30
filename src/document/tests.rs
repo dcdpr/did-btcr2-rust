@@ -24,6 +24,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::num::NonZeroU64;
 
+mod ambiguous_methods;
 mod beacons;
 mod causes_and_numbers;
 mod did_urls;
@@ -31,6 +32,7 @@ mod genesis;
 mod metadata;
 mod parsing;
 mod patch_bounds;
+mod repeated_items;
 mod round_trips;
 mod sidecar;
 mod signed_updates;
@@ -171,6 +173,22 @@ fn oversized_intermediate() -> (Value, IntermediateDocument) {
     let (genesis, intermediate) = padded_intermediate(json!("p".repeat(270_000)));
     assert!(crate::limits::jcs_len(&genesis) > crate::limits::MAX_DOCUMENT_BYTES);
     (genesis, intermediate)
+}
+
+/// `levels` nested objects, each holding the next under `"a"`, as text.
+fn nested_objects_text(levels: usize) -> String {
+    let inner = levels.saturating_sub(1);
+    format!("{}{{}}{}", r#"{"a":"#.repeat(inner), "}".repeat(inner))
+}
+
+/// A genesis document nested exactly `depth` containers deep: the document is
+/// one, the nested objects of its `padding` member the rest.
+fn genesis_at_depth(depth: usize) -> Value {
+    let nested = serde_json::from_str(&nested_objects_text(depth - 1))
+        .expect("within serde_json's nesting limit");
+    let (genesis, _) = padded_intermediate(nested);
+    assert_eq!(crate::limits::depth(&genesis), depth);
+    genesis
 }
 
 /// The x1 DID that commits to `intermediate`, computed the way
@@ -357,12 +375,13 @@ fn source_documents() -> (Did, String, InitialDocument, Document) {
 }
 
 /// A benign patch that keeps the document conformant and does not touch
-/// `id`: it appends the existing verification-method id to `assertionMethod`
-/// (a list of verification-method ids). It leaves capabilityInvocation and
-/// service as they are, so the patched document still parses.
-fn benign_patch(vm_id: &str) -> Patch {
+/// `id`: it removes `capabilityDelegation`, which a document may omit. It
+/// leaves capabilityInvocation and service as they are, so the patched
+/// document still parses. The path can be removed once: a second update in a
+/// chain needs another patch.
+fn benign_patch() -> Patch {
     serde_json::from_value(serde_json::json!([
-        {"op": "add", "path": "/assertionMethod/-", "value": vm_id}
+        {"op": "remove", "path": "/capabilityDelegation"}
     ]))
     .expect("benign patch is a valid RFC 6902 op array")
 }
@@ -484,13 +503,15 @@ fn invalid_did_update_detail(err: Btcr2Error) -> String {
     err.detail().to_string()
 }
 
+/// Another key than [`source_secret_key`].
+fn other_secret_key() -> SecretKey {
+    SecretKey::try_from([9u8; 32]).expect("[9u8; 32] is a valid secp256k1 secret key")
+}
+
 /// Another DID than the document's, for a signing method's `controller`:
 /// the key-based DID of another key.
 fn other_did() -> String {
-    let key = SecretKey::try_from([9u8; 32])
-        .expect("[9u8; 32] is a valid secp256k1 secret key")
-        .as_inner()
-        .public_key(&Secp256k1::new());
+    let key = other_secret_key().as_inner().public_key(&Secp256k1::new());
     let did: Did = DidComponents::new(DidVersion::One, Network::Mutinynet, IdType::from(key))
         .expect("mutinynet is a valid network")
         .try_into()
@@ -523,7 +544,7 @@ pub(crate) fn hand_signed_update_with(
         challenge: None,
         previous_proof: None,
         nonce: None,
-        context: vec![],
+        context: None,
         capability,
         capability_action: "Write".to_string(),
         invocation_target: None,
@@ -557,6 +578,25 @@ fn hand_signed_update(
         version,
         &source_secret_key(),
     )
+}
+
+/// Apply `patch` to `target` through an update signed by hand over `target`
+/// with `secret_key`, whose target hash is that of the patched JSON: only the
+/// lookup of `vm_id`, the proof and the parse of the patched document can
+/// refuse it.
+fn apply_by_hand_with(
+    target: &mut InitialDocument,
+    vm_id: &str,
+    patch: &Patch,
+    version: u64,
+    secret_key: &SecretKey,
+) -> Result<(), Btcr2Error> {
+    let mut patched = target.as_ref().clone();
+    json_patch::patch(&mut patched, patch).expect("the patch applies");
+    let target_hash = RawDocument(patched).hash().unwrap();
+    let version = NonZeroU64::new(version).expect("the version is not zero");
+    let update = hand_signed_update_with(target, vm_id, patch, target_hash, version, secret_key);
+    target.apply_update(&update, &AnnouncingBlock::fixed())
 }
 
 /// Build a minimal conformant key-based DID document JSON with a single
@@ -625,7 +665,7 @@ fn signed_update_with_times(
     expires: Option<DateTime<Utc>>,
 ) -> (Did, Update) {
     let (did, vm_id, _initial, document) = source_documents();
-    let patch = benign_patch(&vm_id);
+    let patch = benign_patch();
     let version = NonZeroU64::new(2).expect("2 is non-zero");
     let (unsigned, _source_hash, _target_hash) = document
         .construct_unsigned_update(&patch, version)

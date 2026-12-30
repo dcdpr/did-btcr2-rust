@@ -25,26 +25,31 @@ impl CryptoSuite {
         mut inner: ProofInner,
         secret_key: &SecretKey,
     ) -> Result<Proof, Btcr2Error> {
-        // Add document context to proof if present.
-        //
-        // Construction-side only: the spec's update `@context` entries are all
-        // string URLs (data-structures.md, BTCR2 Unsigned Update), so a non-string
-        // entry here is a malformed update — reject it with a typed error rather
-        // than silently drop it (the old `flat_map(as_str)` vanished non-string
-        // entries, letting the signed proof config diverge from the update's
-        // declared context). This is NOT a general JSON-LD validator; the
-        // verifier's exact-match-vs-prefix @context semantics remain deferred
-        // (QUESTIONS item 11) and are untouched here.
-        if let Some(context) = unsecured_update.as_ref()["@context"].as_array() {
-            inner.context = context
-                .iter()
-                .map(|e| {
-                    e.as_str().map(str::to_string).ok_or_else(|| {
-                        Btcr2Error::invalid_did_update("@context entries must be strings")
+        // The proof takes the document's `@context`, and has none when the
+        // document has none, whatever the caller put there: `verify_proof`
+        // requires the two to be equal. The entries of an update's `@context`
+        // are string URLs (data-structures.md, BTCR2 Unsigned Update), so any
+        // other entry, or an `@context` that is not an array, is a malformed
+        // update and is refused rather than dropped from the signed proof
+        // config.
+        inner.context = match unsecured_update.as_ref().get("@context") {
+            None => None,
+            Some(Value::Array(entries)) => Some(
+                entries
+                    .iter()
+                    .map(|e| {
+                        e.as_str().map(str::to_string).ok_or_else(|| {
+                            Btcr2Error::invalid_did_update("@context entries must be strings")
+                        })
                     })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-        }
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            Some(_) => {
+                return Err(Btcr2Error::invalid_did_update(
+                    "update @context is not an array",
+                ));
+            }
+        };
 
         // Create proof config
         let proof_config =
@@ -89,31 +94,41 @@ impl CryptoSuite {
 
     // bip340 cryptosuite spec Section 3.3.2
     fn verify_proof(&self, public_key: PublicKey, update: &Update) -> Result<(), Btcr2Error> {
-        // Compare @context FIRST (before any expensive crypto). Per VC Data
-        // Integrity, the proof's @context MUST exactly match the secured
-        // document's @context — both length and elementwise. The previous
-        // `.zip().all(...)` truncated at the shorter iterator and accepted a
-        // proof whose @context was a strict prefix of the update's;
-        // symmetrically, the absent-@context branch silently accepted proofs
-        // carrying a non-empty context. Both were context-binding bypasses
-        // Performing this check before multibase_decode
-        // is also defense-in-depth: cheap structural checks fail fast before
-        // expensive crypto.
-        match update.as_ref()["@context"].as_array() {
-            Some(context) => {
-                if context.len() != update.proof.inner.context.len() {
+        // Compare @context FIRST, before any expensive crypto. The proof's
+        // @context must equal the secured document's: the same length and
+        // entries, or absent from both. One that only one side has is refused,
+        // an empty array included, because absent and empty are different
+        // documents. The cryptosuite draft copies the document's @context into a
+        // proof that lacks it; did:btcr2 requires the two to be equal
+        // (resolve.md, "Check update.proof"), so that is refused too.
+        let proof_context = update.proof.inner.context.as_deref();
+        match (update.as_ref().get("@context"), proof_context) {
+            (None, None) => {}
+            (None, Some([])) => {
+                return Err(Btcr2Error::proof_verification_error(
+                    "update has no @context but proof carries an empty @context",
+                ));
+            }
+            (None, Some(_)) => {
+                return Err(Btcr2Error::proof_verification_error(
+                    "update has no @context but proof carries a non-empty @context",
+                ));
+            }
+            (Some(Value::Array(_)), None) => {
+                return Err(Btcr2Error::proof_verification_error(
+                    "update has an @context but proof has none",
+                ));
+            }
+            (Some(Value::Array(context)), Some(proof_context)) => {
+                if context.len() != proof_context.len() {
                     return Err(Btcr2Error::proof_verification_error(
                         "proof context length does not match update context length",
                     ));
                 }
-                let contexts_are_equal = context.iter().zip(update.proof.inner.context.iter()).all(
-                    |(update_context_entry, proof_context_entry)| {
-                        update_context_entry
-                            .as_str()
-                            .map(|update_context_entry| update_context_entry == proof_context_entry)
-                            .unwrap_or_default()
-                    },
-                );
+                let contexts_are_equal = context
+                    .iter()
+                    .zip(proof_context)
+                    .all(|(entry, proof_entry)| entry.as_str() == Some(proof_entry.as_str()));
 
                 if !contexts_are_equal {
                     return Err(Btcr2Error::proof_verification_error(
@@ -121,12 +136,10 @@ impl CryptoSuite {
                     ));
                 }
             }
-            None => {
-                if !update.proof.inner.context.is_empty() {
-                    return Err(Btcr2Error::proof_verification_error(
-                        "update has no @context but proof carries a non-empty @context",
-                    ));
-                }
+            (Some(_), _) => {
+                return Err(Btcr2Error::proof_verification_error(
+                    "update @context is not an array",
+                ));
             }
         }
 
@@ -441,7 +454,7 @@ mod tests {
             challenge: None,
             previous_proof: None,
             nonce: None,
-            context: vec![],
+            context: None,
             capability: "urn:zcap:root:did%3Aexample%3Atest".to_string(),
             capability_action: "Write".to_string(),
             invocation_target: None,
@@ -556,10 +569,10 @@ mod tests {
             .expect("an all-string @context must sign successfully");
         assert_eq!(
             proof.inner.context,
-            vec![
+            Some(vec![
                 "https://w3id.org/security/v2".to_string(),
                 "https://w3id.org/zcap/v1".to_string(),
-            ],
+            ]),
             "the proof config carries the update's string contexts verbatim"
         );
     }
@@ -679,6 +692,127 @@ mod tests {
             err.detail(),
             "update has no @context but proof carries a non-empty @context"
         );
+    }
+
+    /// [`base_update_json`] with each `@context` given, or absent.
+    fn update_json_with_contexts(document: Option<Value>, proof: Option<Value>) -> Value {
+        fn set(object: &mut Value, context: Option<Value>) {
+            let members = object.as_object_mut().expect("a JSON object");
+            match context {
+                Some(context) => members.insert("@context".to_string(), context),
+                None => members.remove("@context"),
+            };
+        }
+        let mut json = base_update_json();
+        set(&mut json, document);
+        set(&mut json["proof"], proof);
+        json
+    }
+
+    /// `create_proof` gives the proof the document's `@context`, or none when
+    /// the document has none, whatever the caller's proof options held. Both
+    /// proofs verify.
+    #[test]
+    fn a_created_proof_has_the_documents_context_or_none() {
+        for context in [None, Some(serde_json::json!([]))] {
+            let mut json = update_json_with_contexts(context.clone(), None);
+            json.as_object_mut().expect("a JSON object").remove("proof");
+            let unsigned = UnsecuredUpdate { json };
+            let inner = ProofInner {
+                context: Some(vec!["https://example.com/other".to_string()]),
+                ..proof_inner()
+            };
+            let proof = CryptoSuite
+                .create_proof(&unsigned, inner, &test_secret_key())
+                .expect("the update signs");
+            let proof = serde_json::to_value(&proof).expect("a proof serializes");
+            assert_eq!(proof.get("@context"), context.as_ref());
+
+            let mut signed = unsigned.json;
+            signed["proof"] = proof;
+            CryptoSuite
+                .verify_proof(test_public_key(), &make_update(signed))
+                .unwrap_or_else(|e| panic!("{context:?}: {e:?}"));
+        }
+    }
+
+    /// The document's and the proof's `@context` are equal or the proof is
+    /// refused. Every proof here is validly signed, so only the comparison can
+    /// refuse it.
+    #[test]
+    fn verify_proof_refuses_contexts_that_are_not_equal() {
+        use serde_json::json;
+        let not_an_array = "update @context is not an array";
+        for (document, proof, detail) in [
+            (
+                Some(json!(["A"])),
+                None,
+                "update has an @context but proof has none",
+            ),
+            (
+                Some(json!([])),
+                None,
+                "update has an @context but proof has none",
+            ),
+            (
+                None,
+                Some(json!(["A"])),
+                "update has no @context but proof carries a non-empty @context",
+            ),
+            (
+                None,
+                Some(json!([])),
+                "update has no @context but proof carries an empty @context",
+            ),
+            (
+                Some(json!(["A", "B"])),
+                Some(json!(["A"])),
+                "proof context length does not match update context length",
+            ),
+            (
+                Some(json!(["A", "B"])),
+                Some(json!(["A", "C"])),
+                "proof context does not match update context",
+            ),
+            (
+                Some(json!(["A", 1])),
+                Some(json!(["A", "1"])),
+                "proof context does not match update context",
+            ),
+            (Some(json!("A")), None, not_an_array),
+            (Some(json!("A")), Some(json!(["A"])), not_an_array),
+            (Some(Value::Null), None, not_an_array),
+            (Some(Value::Null), Some(json!([])), not_an_array),
+            (Some(json!({})), None, not_an_array),
+            (Some(json!({})), Some(json!([])), not_an_array),
+        ] {
+            let label = format!("{document:?} and {proof:?}");
+            let update = forge_signed_update(update_json_with_contexts(document, proof));
+            let err = CryptoSuite
+                .verify_proof(test_public_key(), &update)
+                .expect_err(&label);
+            assert_eq!(err.code(), ErrorCode::ProofVerificationError, "{label}");
+            assert_eq!(err.detail(), detail, "{label}");
+        }
+    }
+
+    /// `create_proof` signs no update whose `@context` is present and not an
+    /// array: it is malformed, not absent.
+    #[test]
+    fn create_proof_refuses_a_context_that_is_not_an_array() {
+        for context in [
+            serde_json::json!("A"),
+            Value::Null,
+            serde_json::json!({"a": "b"}),
+        ] {
+            let mut unsigned = unsigned_update();
+            unsigned.json["@context"] = context.clone();
+            let err = CryptoSuite
+                .create_proof(&unsigned, proof_inner(), &test_secret_key())
+                .expect_err("the @context is not an array");
+            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{context}");
+            assert_eq!(err.detail(), "update @context is not an array", "{context}");
+        }
     }
 
     // The BIP340 sign/verify core. `bip340_sign`/`bip340_verify` are

@@ -887,11 +887,13 @@ pub enum ResolverState {
     /// Or the Genesis Document of an `x1` DID whose sidecar has no
     /// `genesisDocument` (resolve.md:87), always alone in the first round;
     /// not available raises `MISSING_GENESIS_DOCUMENT`; genesis bytes over
-    /// [`crate::limits::MAX_DOCUMENT_BYTES`] raise `INVALID_DID_DOCUMENT`, as
-    /// the same document in the sidecar does, and so do genesis bytes nested
-    /// past [`crate::limits::MAX_DOCUMENT_DEPTH`], at any depth, checked on
-    /// the text before it is parsed ([`crate::limits::text_depth_breach`]);
-    /// genesis bytes that are not JSON, not a JSON object, or whose JSON
+    /// [`crate::limits::MAX_DOCUMENT_BYTES`] raise `INVALID_DID_DOCUMENT`, and
+    /// so do genesis bytes nested past [`crate::limits::MAX_DOCUMENT_DEPTH`],
+    /// at any depth, checked on the text before it is parsed
+    /// ([`crate::limits::text_depth_breach`]). The DID committed to those
+    /// bytes; a sidecar `genesisDocument` past either bound is refused before
+    /// it is hashed, as `INVALID_OPTIONS`.
+    /// Genesis bytes that are not JSON, not a JSON object, or whose JSON
     /// Document Hash is not `genesis_bytes` raise `INVALID_DID_DOCUMENT`
     /// (resolve.md:87), the last including bytes that repeat a member name,
     /// and parsed ones get the other checks of a sidecar `genesisDocument`.

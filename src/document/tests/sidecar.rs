@@ -595,24 +595,27 @@ fn sidecar_text_reports_a_sidecar_fault_before_a_genesis_repeat() {
 /// `INVALID_OPTIONS` (did-btcr2/src/operations/resolve.md:86) whether the
 /// sidecar is read from text or as a parsed value. From text, a repeated
 /// member name or nesting past the sidecar envelope refuses it when the
-/// sidecar is read; as a value, the repeat has collapsed to its last
-/// occurrence and the deep document parses, so the hash comparison
-/// refuses it when the DID is resolved. Through `from_json_str` and
+/// sidecar is read; as a value it is refused when the DID is resolved: the
+/// repeat has collapsed to its last occurrence, so the hash comparison
+/// refuses that document, and the document bound refuses the deep one before
+/// it is hashed. Through `from_json_str` and
 /// `from_json_slice` alike.
 #[test]
 fn a_sidecar_genesis_the_did_did_not_commit_to_gets_one_code_from_text_or_a_value() {
     let did = x1_did_over(&genesis_with_placeholder_in_an_endpoint());
-    for (label, genesis_text, text_detail) in [
+    for (label, genesis_text, text_detail, value_detail) in [
         (
             "a repeated member name",
             r#"{"a":1,"a":2}"#.to_string(),
             "the sidecar genesis document is not I-JSON: the member name at \
              `/genesisDocument/a` is given more than once",
+            "the genesisDocument does not match the DID's genesis hash",
         ),
         (
             "nesting past the envelope",
             nested_objects_text(80),
             SIDECAR_GENESIS_TOO_DEEP,
+            "the genesis document is past a document bound before placeholder substitution",
         ),
     ] {
         let text = format!(r#"{{"genesisDocument":{genesis_text}}}"#);
@@ -627,18 +630,8 @@ fn a_sidecar_genesis_the_did_did_not_commit_to_gets_one_code_from_text_or_a_valu
         let value: Value = serde_json::from_str(&genesis_text).expect("the text is JSON");
         let err = resolve_genesis(&did, value).expect_err(label);
         assert_eq!(err.code(), ErrorCode::InvalidOptions, "{label}: {err:?}");
-        assert!(
-            err.detail()
-                .starts_with("the genesisDocument does not match the DID's genesis hash"),
-            "{label}: {err:?}"
-        );
+        assert!(err.detail().starts_with(value_detail), "{label}: {err:?}");
     }
-}
-
-/// `levels` nested objects, each holding the next under `"a"`, as text.
-fn nested_objects_text(levels: usize) -> String {
-    let inner = levels.saturating_sub(1);
-    format!("{}{{}}{}", r#"{"a":"#.repeat(inner), "}".repeat(inner))
 }
 
 /// `levels` nested arrays, as text.
@@ -1032,18 +1025,13 @@ fn a_malformed_and_deep_sidecar_is_pinned() {
 
 /// Inside the sidecar envelope, a `genesisDocument` 65 to 68 deep passes
 /// the scan and is refused when the DID is resolved, by the document
-/// bound: INVALID_DID_DOCUMENT with the depth breach as its cause.
+/// bound: INVALID_OPTIONS with the depth breach as its cause, the code the
+/// scan gives a deeper one, although its hash is the DID's genesis bytes.
 #[test]
-fn sidecar_text_genesis_inside_the_envelope_past_the_bound_is_invalid_did_document_at_resolution() {
+fn sidecar_text_genesis_inside_the_envelope_past_the_bound_is_invalid_options_at_resolution() {
     for depth in [65, 68] {
         let label = format!("genesis at depth {depth}");
-        // The genesis document is depth 1, its `padding` member the rest.
-        let mut nested = json!({});
-        for _ in 2..depth {
-            nested = json!({ "a": nested });
-        }
-        let genesis = padded_intermediate(nested).0;
-        assert_eq!(limits::depth(&genesis), depth, "{label}");
+        let genesis = genesis_at_depth(depth);
         let did = x1_did_over_bytes(&genesis_jcs_bytes(&genesis));
         let text =
             serde_json::to_string(&json!({ "genesisDocument": genesis })).expect("serializes");
@@ -1057,11 +1045,7 @@ fn sidecar_text_genesis_inside_the_envelope_past_the_bound_is_invalid_did_docume
             },
         )
         .expect_err(&label);
-        assert_eq!(
-            err.code(),
-            ErrorCode::InvalidDidDocument,
-            "{label}: {err:?}"
-        );
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{label}: {err:?}");
         let breach = crate::error::assert_keeps_cause::<limits::LimitBreach>(&err);
         assert_eq!(
             *breach,
@@ -1494,7 +1478,7 @@ fn the_highest_announced_update_counts_malformed_entries() {
         let err = data.updates[1].announced(hash).expect_err(number);
         assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{number}: {err:?}");
     }
-    // An integer past the range of the strict read counts too.
+    // The strict read takes every `u64`, so 2^63, past `i64::MAX`, counts by it.
     let past_i64 = spelled("9223372036854775808");
     assert_eq!(
         past_i64
@@ -1645,13 +1629,12 @@ fn sidecar_serialize_roundtrip() {
         .expect("serialized SidecarData is a JSON object");
 
     // Exactly the `updates` wire field is present; no genesis / CAS / SMT
-    // (all None), and NEITHER internal field ever emits.
+    // (all None), and the internal lookup table never emits.
     assert_eq!(v["updates"].as_array().expect("updates array").len(), 1);
     assert!(!obj.contains_key("genesisDocument"));
     assert!(!obj.contains_key("casUpdates"));
     assert!(!obj.contains_key("smtProofs"));
     assert!(!obj.contains_key("update_lookup_table"));
-    assert!(!obj.contains_key("initial_document"));
 
     // Each emitted update equals the Update's stored wire JSON verbatim.
     assert_eq!(v["updates"][0], update.json);

@@ -1472,8 +1472,9 @@ const GENESIS_TOO_DEEP: &str = "the sidecar genesis document nests past the docu
 /// has no hash to vouch for it, so it is refused as a hash mismatch is), at
 /// every depth, before any request; its hash need not be the DID's genesis
 /// bytes, since the scan runs before the hash check. Depth 68, two levels
-/// below the body, sits at the body's bound: it passes the scan and is judged
-/// by its hash first, as any genesis is. A `genesisDocument` member name
+/// below the body, sits at the body's bound: it passes the scan, and the
+/// document bound refuses it with the same code when the DID is resolved, also
+/// before its hash. A `genesisDocument` member name
 /// spelled with a JSON unicode escape is the same member (RFC 8259 §7) and is
 /// answered alike.
 #[test]
@@ -1521,11 +1522,12 @@ fn post_genesis_that_nests_past_the_depth_bound_is_400_invalid_options() {
     );
     assert_eq!(resp.status, 400, "{}", error_detail(&resp));
     assert_error_result(&resp, INVALID_OPTIONS);
+    let detail = error_detail(&resp);
     assert!(
-        error_detail(&resp).contains("does not match the DID's genesis hash"),
-        "{}",
-        error_detail(&resp)
+        detail.starts_with("the genesis document is past a document bound"),
+        "{detail}"
     );
+    assert!(detail.contains("deeper than 64"), "{detail}");
     let paths = transport.paths();
     assert!(paths.iter().all(|p| !p.contains("/address/")), "{paths:?}");
 }

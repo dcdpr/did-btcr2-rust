@@ -167,21 +167,21 @@ key, off-chain, and anyone can reproduce it from the DID alone.*
 Apply an RFC-6902 JSON Patch through a beacon-signal transaction. This spends the
 funded UTXO from step 2 and **broadcasts for real**.
 
-Write a patch that appends the DID's own key reference to `assertionMethod`
-(`$DID` is expanded into the file):
+Write a patch that removes `capabilityDelegation`, a verification relationship
+this DID does not use (updates are signed under `capabilityInvocation`):
 
 ```bash
 cat > ./patch.json <<EOF
 [
-  { "op": "add", "path": "/assertionMethod/-", "value": "${DID}#initialKey" }
+  { "op": "remove", "path": "/capabilityDelegation" }
 ]
 EOF
 ```
 
-> This minimal patch just grows the `assertionMethod` array so the change is
-> obvious on the next resolve — it is enough to demonstrate the on-chain update
-> mechanism. In real use you would typically add a *new* verification method
-> here; the machinery (sign → announce → resolve) is identical.
+> This minimal patch drops one member of the document, so the change is obvious
+> on the next resolve — it is enough to demonstrate the on-chain update
+> mechanism. In real use you would typically add a *new* verification method or
+> service here; the machinery (sign → announce → resolve) is identical.
 
 Broadcast the update. The CLI prints a transaction summary and prompts for
 confirmation; drop `--yes` if you want to show that prompt live. Pass
@@ -242,18 +242,16 @@ itself, so a plain `resolve` (no `--sidecar`) fails with `MISSING_UPDATE_DATA` f
 a singleton update — the off-chain payload emitted by `--sidecar-out` in Step 4
 **must** be supplied to `resolve --sidecar` for the resolver to reconstruct v2.
 
-Example output — `assertionMethod` now carries the appended entry and the version
-has advanced:
+Example output — `capabilityDelegation` is gone and the version has advanced:
 
 ```json
 {
   "didDocument": {
     "id": "did:btcr2:k1q5p…",
-    "assertionMethod": [
-      "did:btcr2:k1q5p…#initialKey",
-      "did:btcr2:k1q5p…#initialKey"
-    ],
-    "//": "other fields omitted"
+    "assertionMethod": ["did:btcr2:k1q5p…#initialKey"],
+    "authentication": ["did:btcr2:k1q5p…#initialKey"],
+    "capabilityInvocation": ["did:btcr2:k1q5p…#initialKey"],
+    "//": "@context / service / verificationMethod omitted; there is no capabilityDelegation"
   },
   "didDocumentMetadata": { "deactivated": false, "versionId": "2" },
   "didResolutionMetadata": {

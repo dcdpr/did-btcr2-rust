@@ -1,5 +1,6 @@
 //! Updates of a document: building, signing and deactivating, and applying an announced one.
 
+use super::fields::{METHOD_SETS, array_entries, object_text};
 use super::{Document, DocumentFields, InitialDocument, absolutize_did_url};
 use crate::canonical_hash::CanonicalHash as _;
 use crate::cryptosuite::CryptoSuite;
@@ -9,12 +10,16 @@ use crate::key::{PublicKey, PublicKeyExt as _};
 use crate::limits;
 use crate::resolver::MAX_BEACONS;
 use crate::update::{UnsecuredUpdate, Update};
-use crate::verification::VerificationRelationship;
+use crate::verification::{
+    EmbeddedVerificationMethod, VerificationMethod, VerificationMethodId, VerificationRelationship,
+};
 use crate::zcap::derive_root_capability;
 use crate::zcap::proof::{CryptoSuiteName, ProofInner, ProofPurpose, ProofType};
 use chrono::{DateTime, Utc};
 use json_patch::{Patch, PatchOperation};
 use serde_json::Value;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
 /// Rejects an update whose patch changes the DID document `id`.
@@ -86,11 +91,15 @@ pub(super) fn apply_patch_bounded(
 }
 
 /// The signed update: `signed_json` with `proof` inserted as its `proof` member, parsed back
-/// through [`Update::from_json_value`] so the result is exactly what a verifier reads. A
-/// failure here is an inconsistency in the update just built; its cause is kept as the source.
+/// through [`Update::from_json_value`] so the result is exactly what a verifier reads, and
+/// returned only once its proof verifies with `public_key`, by the verifier
+/// [`InitialDocument::apply_update`] uses. An announced update cannot be withdrawn, so a proof
+/// that does not verify has to be found before the caller gets the update. A failure here is an
+/// inconsistency in the update just built; its cause is kept as the source.
 pub(super) fn assemble_signed_update(
     mut signed_json: Value,
     proof: &impl serde::Serialize,
+    public_key: PublicKey,
 ) -> Result<Update, Btcr2Error> {
     if let Value::Object(map) = &mut signed_json {
         map.insert(
@@ -100,33 +109,153 @@ pub(super) fn assemble_signed_update(
             })?,
         );
     }
-    Update::from_json_value(signed_json).map_err(|e| {
+    let update = Update::from_json_value(signed_json).map_err(|e| {
         Btcr2Error::invalid_did_update("constructed signed update failed to parse").with_source(e)
-    })
+    })?;
+    let purpose = ProofPurpose::CapabilityInvocation;
+    match CryptoSuite.data_integrity_verify_proof(public_key, &update, &purpose) {
+        Ok(()) => Ok(update),
+        Err(e) => Err(Btcr2Error::invalid_did_update(
+            "the constructed update's proof does not verify",
+        )
+        .with_source(e)),
+    }
+}
+
+/// What the proof check reads of a verification method ([`check_invoking_method`]),
+/// as the document writes it. Two methods equal in these three members are one
+/// method to a proof, whatever else their objects hold.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct InvokedMethod<'a> {
+    type_: &'a str,
+    controller: &'a str,
+    public_key_multibase: Option<&'a str>,
+}
+
+impl<'a> From<&'a VerificationMethod> for InvokedMethod<'a> {
+    fn from(method: &'a VerificationMethod) -> Self {
+        Self {
+            type_: &method.type_,
+            controller: &method.controller,
+            public_key_multibase: method.public_key_multibase.as_deref(),
+        }
+    }
+}
+
+impl<'a> From<&'a EmbeddedVerificationMethod> for InvokedMethod<'a> {
+    fn from(method: &'a EmbeddedVerificationMethod) -> Self {
+        Self {
+            type_: &method.type_,
+            controller: &method.controller,
+            public_key_multibase: method.public_key_multibase.as_deref(),
+        }
+    }
+}
+
+/// What the `capabilityInvocation` entries that identify one id find.
+#[derive(Clone, Copy)]
+enum Invocation<'a> {
+    /// One method: every match is equal to it.
+    Method(InvokedMethod<'a>),
+    /// Nothing: a reference no `verificationMethod` entry has the id of.
+    Dangling,
+    /// Matches that differ, or a method beside a reference that finds none.
+    Ambiguous,
+}
+
+impl Invocation<'_> {
+    /// Adds what one more match of `id` finds. The order of the matches does
+    /// not change the outcome.
+    fn add<'a>(found: &mut BTreeMap<String, Invocation<'a>>, id: String, next: Invocation<'a>) {
+        found
+            .entry(id)
+            .and_modify(|known| {
+                *known = match (*known, next) {
+                    (Invocation::Method(a), Invocation::Method(b)) if a == b => next,
+                    (Invocation::Dangling, Invocation::Dangling) => next,
+                    _ => Invocation::Ambiguous,
+                }
+            })
+            .or_insert(next);
+    }
 }
 
 impl DocumentFields<Did> {
+    /// For each id a `capabilityInvocation` entry has, resolved against the
+    /// document `id`, what the id finds. An embedded method stands for itself;
+    /// a reference stands for every `verificationMethod` entry with its id.
+    ///
+    /// The one matching of an id to the methods it invokes:
+    /// [`Self::invoking_public_key`] and [`Self::ids_ambiguous_to_invoke`] both
+    /// read it. `verificationMethod` is indexed once, not scanned per entry,
+    /// because the document's author chooses the length of both lists.
+    fn invocations(&self) -> BTreeMap<String, Invocation<'_>> {
+        let resolve = |id: &VerificationMethodId| absolutize_did_url(&id.0, &self.id);
+
+        let mut methods = BTreeMap::new();
+        for method in &self.verification_method {
+            let found = Invocation::Method(method.into());
+            Invocation::add(&mut methods, resolve(&method.id), found);
+        }
+
+        let mut invoked = BTreeMap::new();
+        for entry in &self.capability_invocation {
+            let (id, found) = match entry {
+                VerificationRelationship::Embedded(method) => {
+                    (resolve(&method.id), Invocation::Method(method.into()))
+                }
+                VerificationRelationship::Reference(reference) => {
+                    let id = resolve(reference);
+                    let found = methods.get(&id).copied().unwrap_or(Invocation::Dangling);
+                    (id, found)
+                }
+            };
+            Invocation::add(&mut invoked, id, found);
+        }
+        invoked
+    }
+
+    /// The ids, resolved against the document `id`, that
+    /// [`Self::invoking_public_key`] refuses as ambiguous.
+    pub(super) fn ids_ambiguous_to_invoke(&self) -> BTreeSet<String> {
+        self.invocations()
+            .into_iter()
+            .filter(|(_, found)| matches!(found, Invocation::Ambiguous))
+            .map(|(id, _)| id)
+            .collect()
+    }
+
     /// The single definition of the capabilityInvocation lookup, shared by both
     /// the construction primitive (`Document::construct_signed_update`) and the
     /// resolve path (`InitialDocument::apply_update`) so the spec rule has one
     /// home and cannot drift between the two sides.
     ///
-    /// Finds the entry of this document's `capabilityInvocation` set that
-    /// identifies `verification_method` (a proof's `verificationMethod`, or the
-    /// id a caller wants to sign with) and returns the public key that entry
-    /// carries — only a key the document authorized to invoke its root
-    /// capability may sign an update. A reference entry identifies it when the
-    /// two DID URLs are equal; an embedded verification method object
-    /// identifies it when the object's `id` is equal. Every DID URL is resolved
-    /// against the document `id` (`absolutize_did_url`) before comparison, so
-    /// a relative reference such as `#key-0` on either side compares equal to
-    /// its absolute form. The first entry in `capabilityInvocation` order that
-    /// identifies the id wins, and the key is read from that entry only.
+    /// Returns the public key of the method that this document's
+    /// `capabilityInvocation` set gives for `verification_method` (a proof's
+    /// `verificationMethod`, or the id a caller wants to sign with): only a key
+    /// the document authorized to invoke its root capability may sign an
+    /// update. A reference entry identifies the id when the two DID URLs are
+    /// equal; an embedded verification method object identifies it when the
+    /// object's `id` is equal. Every DID URL is resolved against the document
+    /// `id` (`absolutize_did_url`) before comparison, so a relative reference
+    /// such as `#key-0` on either side compares equal to its absolute form.
+    ///
+    /// Every entry that identifies the id counts: an embedded object as itself,
+    /// a reference as each `verificationMethod` entry with its id.
+    ///
+    /// - Matches equal in `type`, `controller` and `publicKeyMultibase` are one
+    ///   method, because every reading of the specification then gives one key.
+    ///   So a reference beside an embedded copy of its method can be invoked.
+    /// - Matches that differ are refused: the specification does not say which
+    ///   method is meant, and two resolvers could verify with different keys.
+    /// - A reference that finds no method beside an embedded method with the id
+    ///   is refused in either order, because one reading finds no method.
+    /// - An embedded object with no reference beside it is read by itself
+    ///   (did-btcr2/src/operations/resolve.md, Check `update.proof`), so a
+    ///   `verificationMethod` entry with its id does not make it ambiguous.
     ///
     /// The invoking method is checked here, at the point of use
-    /// (`check_invoking_method`): for an embedded object the object itself,
-    /// for a reference the `verificationMethod` entry whose (absolutized)
-    /// `id` equals the reference. Its `type` must be `Multikey`, its
+    /// (`check_invoking_method`). Its `type` must be `Multikey`, its
     /// `controller` this document's DID, and its `publicKeyMultibase` a
     /// secp256k1 Multikey (did-btcr2/src/operations/resolve.md:266-270, Check
     /// `update.proof`; did-btcr2/src/operations/update.md:94-98). So a
@@ -136,60 +265,75 @@ impl DocumentFields<Did> {
     ///
     /// Rejected with the spec-literal INVALID_DID_UPDATE
     /// (`ErrorCode::InvalidDidUpdate`) when no entry identifies the id, when
-    /// the referenced verification method does not exist, or when the method
-    /// fails a check — matching update.md (construction) and resolve.md
-    /// (resolution), the same code on both sides, so build and resolve refuse
-    /// the same methods.
+    /// the referenced verification method does not exist, when the id is
+    /// ambiguous, or when the method fails a check — matching update.md
+    /// (construction) and resolve.md (resolution), the same code on both
+    /// sides, so build and resolve refuse the same methods.
     pub(crate) fn invoking_public_key(
         &self,
         verification_method: &str,
     ) -> Result<PublicKey, Btcr2Error> {
         let target = absolutize_did_url(verification_method, &self.id);
+        let found = self.invocations().remove(&target);
 
-        let entry = self
-            .capability_invocation
-            .iter()
-            .find(|entry| {
-                let id = match entry {
-                    VerificationRelationship::Reference(reference) => &reference.0,
-                    VerificationRelationship::Embedded(method) => &method.id.0,
-                };
-                absolutize_did_url(id, &self.id) == target
-            })
-            .ok_or_else(|| {
-                Btcr2Error::invalid_did_update(
-                    "verificationMethod id not present in the capabilityInvocation set",
-                )
-            })?;
-
-        let did = self.id.encode();
-        match entry {
-            VerificationRelationship::Embedded(method) => check_invoking_method(
-                &method.type_,
-                &method.controller,
-                method.public_key_multibase.as_deref(),
-                did,
+        match found {
+            None => Err(Btcr2Error::invalid_did_update(
+                "verificationMethod id not present in the capabilityInvocation set",
+            )),
+            Some(Invocation::Dangling) => Err(Btcr2Error::invalid_did_update(
+                "capabilityInvocation references a verificationMethod id that is not present in \
+                 the document",
+            )),
+            Some(Invocation::Ambiguous) => Err(Btcr2Error::invalid_did_update(format!(
+                "the verificationMethod id {} is ambiguous: the capabilityInvocation set does \
+                 not give one verification method for it",
+                limits::shown(&target, limits::SHOWN_TEXT_CHARS)
+            ))),
+            Some(Invocation::Method(method)) => check_invoking_method(
+                method.type_,
+                method.controller,
+                method.public_key_multibase,
+                self.id.encode(),
             ),
-            VerificationRelationship::Reference(_) => self
-                .verification_method
-                .iter()
-                .find(|method| absolutize_did_url(&method.id.0, &self.id) == target)
-                .ok_or_else(|| {
-                    Btcr2Error::invalid_did_update(
-                        "capabilityInvocation references a verificationMethod id that is not \
-                         present in the document",
-                    )
-                })
-                .and_then(|method| {
-                    check_invoking_method(
-                        &method.type_,
-                        &method.controller,
-                        method.public_key_multibase.as_deref(),
-                        did,
-                    )
-                }),
         }
     }
+}
+
+/// The ids, resolved against `did`, that name two verification methods of
+/// `document` that are different as JSON: `verificationMethod` entries, and
+/// objects embedded in any verification relationship. The comparison is the one
+/// that decides whether an entry is repeated ([`object_text`]), so copies that
+/// differ in an extra member, or in the form of the `id`, are different.
+///
+/// Not the same ids as [`DocumentFields::ids_ambiguous_to_invoke`]: a proof may
+/// invoke none of these methods, or may read them as one.
+pub(super) fn ids_with_different_methods(
+    document: &Value,
+    did: &Did,
+) -> Result<BTreeSet<String>, Btcr2Error> {
+    let mut texts = BTreeMap::new();
+    let mut different = BTreeSet::new();
+    for entry in METHOD_SETS
+        .into_iter()
+        .flat_map(|property| array_entries(document, property))
+    {
+        // A reference has no members, and only `keyAgreement` may hold an
+        // object without a string `id`.
+        let Some(id) = entry.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let text = object_text(entry)?;
+        match texts.entry(absolutize_did_url(id, did)) {
+            Entry::Vacant(first) => {
+                first.insert(text);
+            }
+            Entry::Occupied(first) if *first.get() != text => {
+                different.insert(first.key().clone());
+            }
+            Entry::Occupied(_) => {}
+        }
+    }
+    Ok(different)
 }
 
 /// Check the verification method a proof invokes and decode its key
@@ -258,6 +402,14 @@ impl Document {
     /// beacons is refused as `RESOURCE_LIMIT_EXCEEDED`: the method allows it,
     /// but this implementation's resolver would not resolve the DID past it.
     ///
+    /// An update that introduces an id with two verification methods that are
+    /// different as JSON, or an id that is ambiguous to invoke
+    /// ([`DocumentFields::invoking_public_key`]), is refused as
+    /// `INVALID_DID_UPDATE`. This is this implementation's own rule: the
+    /// method allows the document, and the resolver accepts it. An id that was
+    /// already so in this document is not refused, so that the DID can still
+    /// be updated and deactivated.
+    ///
     /// Spec: did-btcr2/src/operations/update.md — "Construct BTCR2 Unsigned
     /// Update" and the identifier-immutability requirement.
     pub(crate) fn construct_unsigned_update(
@@ -297,6 +449,34 @@ impl Document {
             )));
         }
 
+        // Two different methods under one id, or an id no proof can invoke,
+        // cannot be withdrawn once announced, so an update that introduces
+        // either is not built. What this document already has is left alone:
+        // refusing it would lock the controller out of the DID.
+        let different = |document: &Document| {
+            ids_with_different_methods(&document.json_data, &document.fields.id).map_err(|e| {
+                Btcr2Error::invalid_did_update("a DID document is not I-JSON").with_source(e)
+            })
+        };
+        if let Some(id) = different(&target)?.difference(&different(self)?).next() {
+            return Err(Btcr2Error::invalid_did_update(format!(
+                "the updated DID document would have more than one verification method with the \
+                 id {}; this implementation does not construct such an update",
+                limits::shown(id, limits::SHOWN_TEXT_CHARS)
+            )));
+        }
+        let ambiguous = target.fields.ids_ambiguous_to_invoke();
+        if let Some(id) = ambiguous
+            .difference(&self.fields.ids_ambiguous_to_invoke())
+            .next()
+        {
+            return Err(Btcr2Error::invalid_did_update(format!(
+                "the verificationMethod id {} would be ambiguous to invoke in the updated DID \
+                 document; this implementation does not construct such an update",
+                limits::shown(id, limits::SHOWN_TEXT_CHARS)
+            )));
+        }
+
         // Hash the patched document for the targetHash.
         let target_hash = target.hash().map_err(|e| {
             Btcr2Error::invalid_did_update("the patched document is not I-JSON").with_source(e)
@@ -328,9 +508,11 @@ impl Document {
     ///      `verification_method_id` — a reference equal to it, or an embedded
     ///      verification method whose `id` equals it — and, for a reference,
     ///      the referenced verification method must exist (relative DID URLs
-    ///      are resolved against the document `id` first), and
+    ///      are resolved against the document `id` first). When several methods
+    ///      match, they must have the same `type`, `controller` and
+    ///      `publicKeyMultibase`; and
     ///   2. the public key derived from `secret_key` must equal the public key
-    ///      that entry carries.
+    ///      of that method.
     ///
     /// The first is a spec requirement (raising `INVALID_DID_UPDATE` on
     /// failure, via the lookup shared with the resolve path); the second is a
@@ -342,6 +524,9 @@ impl Document {
     /// so any verifier — literal-comparing or resolving — identifies the same
     /// entry.
     ///
+    /// The proof is verified, by the verifier resolution uses, before the
+    /// update is returned; one that does not verify is `INVALID_DID_UPDATE`.
+    ///
     /// An update that is not I-JSON (RFC 8785 §3.1) is refused before
     /// signing as `INVALID_DID_UPDATE`, because the resolver would refuse it:
     /// for example one carrying an integer no IEEE 754 double holds exactly,
@@ -352,6 +537,12 @@ impl Document {
     /// method allows any number of beacons, but this implementation's
     /// resolver processes at most that many, so once announced the update
     /// would leave the DID unresolvable here.
+    ///
+    /// An update after which an id names two verification methods that are
+    /// different as JSON, or is ambiguous to invoke, is refused before signing
+    /// as `INVALID_DID_UPDATE`, unless the id was already so in this document.
+    /// The method allows such a document and the resolver accepts it; that this
+    /// implementation does not construct the update is its own rule.
     ///
     /// Spec: did-btcr2/src/operations/update.md — the capabilityInvocation
     /// lookup and the Data Integrity Config shape.
@@ -408,7 +599,7 @@ impl Document {
             challenge: None,
             previous_proof: None,
             nonce: None,
-            context: vec![],
+            context: None,
             capability,
             capability_action: "Write".to_string(),
             invocation_target: None,
@@ -419,7 +610,7 @@ impl Document {
         // so the signing chain never needs to consume or duplicate the secret.
         let proof = CryptoSuite.create_proof(&unsigned, inner, &secret_key)?;
 
-        assemble_signed_update(unsigned.as_ref().clone(), &proof)
+        assemble_signed_update(unsigned.as_ref().clone(), &proof, public_key)
     }
 
     /// Construct a signed deactivation update for this DID document.
@@ -475,15 +666,23 @@ impl AnnouncingBlock {
 }
 
 impl InitialDocument {
+    /// The document's hash: the one kept from the update that produced the
+    /// document, or computed when none is kept.
+    fn known_or_computed_hash(&self) -> Result<Sha256Hash, crate::jcs::Error> {
+        self.known_hash.map_or_else(|| self.hash(), Ok)
+    }
+
     /// Apply a signed update to this document on the resolve path
     /// (did-btcr2/src/operations/resolve.md, "Check update.proof" and
-    /// "Apply update"). In order: refuse if deactivated; require the update's
+    /// "Apply update"). In order: refuse if deactivated; the update's
+    /// `sourceHash` must be the hash of this document; require the update's
     /// and its proof's `@context` to be the pinned array; the proof's
     /// `proofPurpose` must be `capabilityInvocation`, its `capabilityAction`
     /// must be `Write`, and its `capability` must equal this DID's root
     /// capability URN; the proof's `verificationMethod` must be identified by
-    /// a `capabilityInvocation` entry; the proof's `created` must not be after
-    /// the announcing block's header timestamp, its `expires` must not be
+    /// a `capabilityInvocation` entry and not be ambiguous; the proof's
+    /// `created` must not be after the announcing block's header timestamp, its
+    /// `expires` must not be
     /// before the block's `mediantime`, and `expires` must not be before
     /// `created`; the entry's key must verify the proof; apply the patch to a
     /// clone; re-parse; the id must be unchanged and the result must hash to
@@ -503,6 +702,25 @@ impl InitialDocument {
             return Err(Btcr2Error::invalid_did_update(
                 "cannot apply an update to a deactivated DID document",
             ));
+        }
+
+        // resolve.md "Apply update" step 1: a sourceHash that does not
+        // match the contemporary document is INVALID_DID_UPDATE, not
+        // LATE_PUBLISHING (which is reserved for the two
+        // version-ordering cases in "Check update.targetVersionId").
+        //
+        // Hashing is not expected to fail: every document held here passed
+        // the I-JSON number check when it was parsed.
+        let document_hash = self.known_or_computed_hash().map_err(|e| {
+            Btcr2Error::invalid_did_update("the document the update applies to is not I-JSON")
+                .with_source(e)
+        })?;
+        if update.source_hash != document_hash {
+            return Err(Btcr2Error::invalid_did_update(format!(
+                "update sourceHash `{}` does not match the contemporary document hash `{}`",
+                hex::encode(update.source_hash.as_bytes()),
+                hex::encode(document_hash.as_bytes()),
+            )));
         }
 
         // The update's @context, and its proof's, must be the spec's pinned
@@ -536,8 +754,8 @@ impl InitialDocument {
         // The proof's verificationMethod MUST be identified by an entry of this
         // document's capabilityInvocation set, and the key is read from that
         // entry (resolve.md, "Check update.proof"). Shared with
-        // construct_signed_update via the single lookup helper; a missing entry
-        // or a dangling reference is the spec-literal INVALID_DID_UPDATE.
+        // construct_signed_update via the single lookup helper; a missing entry,
+        // a dangling reference or an ambiguous id is INVALID_DID_UPDATE.
         let public_key = self
             .fields
             .invoking_public_key(&proof.verification_method)?;
@@ -616,9 +834,10 @@ impl InitialDocument {
                 .with_source(Btcr2Error::from(e))
         })?;
 
-        let candidate = InitialDocument {
+        let mut candidate = InitialDocument {
             fields,
             json_data: patched,
+            known_hash: None,
         };
         let candidate_hash = candidate.hash().map_err(|e| {
             Btcr2Error::invalid_did_update("the updated document is not I-JSON").with_source(e)
@@ -629,6 +848,8 @@ impl InitialDocument {
             ));
         }
 
+        // The next update's sourceHash is compared with this hash.
+        candidate.known_hash = Some(candidate_hash);
         *self = candidate;
         Ok(())
     }

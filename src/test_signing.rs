@@ -127,7 +127,7 @@ pub(crate) fn sign_unsigned_update_for_test(
         challenge: None,
         previous_proof: None,
         nonce: None,
-        context: vec![],
+        context: None,
         capability: derive_root_capability(did.clone()),
         capability_action: "Write".to_string(),
         invocation_target: None,

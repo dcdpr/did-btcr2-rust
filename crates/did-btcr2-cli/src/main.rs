@@ -301,9 +301,8 @@ enum CliRunError {
 
     /// `--beacon` matches more than one beacon of the resolved document, so
     /// the CLI does not guess which one announces. The message lists the
-    /// matching ids and gives no advice: a document that declares one id
-    /// more than once lists it more than once, and no value names one of
-    /// those beacons.
+    /// matching ids, which differ: a document that declares one id more than
+    /// once does not parse.
     #[error("--beacon {requested} matches more than one beacon: {ids}")]
     AmbiguousBeacon {
         /// The `--beacon` value, or the default when the flag is omitted.
@@ -863,9 +862,8 @@ fn resolution_output(result: &ResolutionResult) -> Result<String, serde_json::Er
 /// reports a CAS or SMT service by name. A service whose relative id is
 /// spelled like an address type is named by its full DID URL. Without the
 /// flag the type is `P2WPKH`, and a document with no such beacon is refused as
-/// for the explicit flag. A value matching several Singleton beacons, or a
-/// service id the document declares more than once, is refused as
-/// `AmbiguousBeacon`.
+/// for the explicit flag. An address type matching several Singleton beacons is
+/// refused as `AmbiguousBeacon`; a service id names at most one beacon.
 fn select_beacon<'d>(
     doc: &'d did_btcr2::Document,
     flag: Option<&str>,
@@ -3056,13 +3054,11 @@ mod tests {
     }
 
     /// A service id names a service by its fragment or its full DID URL,
-    /// exactly otherwise; a duplicated id is refused, listed once for each
-    /// service declaring it, not resolved to the first one.
+    /// exactly otherwise.
     #[test]
     fn select_beacon_matches_a_service_id_by_fragment_or_full_url() {
         let (did, doc) = created_document_with(|services| {
             let endpoint = services[1]["serviceEndpoint"].clone();
-            services.push(singleton_service("#dup", &endpoint));
             services.push(singleton_service("#dup", &endpoint));
         });
         let p2tr = format!("{}#initialP2TR", did.encode());
@@ -3081,51 +3077,45 @@ mod tests {
 
         let dup = format!("{}#dup", did.encode());
         for value in ["#dup", dup.as_str()] {
-            match select_beacon(&doc, Some(value)) {
-                Err(CliRunError::AmbiguousBeacon { requested, ids }) => {
-                    assert_eq!(requested, BeaconRequest::Given(value.to_string()));
-                    assert_eq!(ids, format!(r#""{dup}", "{dup}""#));
-                }
-                other => panic!("two services named #dup must be refused, got {other:?}"),
-            }
+            assert_eq!(selected_id(&doc, Some(value)), "#dup", "{value}");
         }
     }
 
-    /// Every match of a value naming more than one beacon is listed, once per
-    /// service, whether or not the ids repeat, and the refusal advises no
-    /// value: when the document declares an id more than once, that id names
-    /// none of its beacons. An id spelled relative and absolute is one id. An
-    /// id declared once still selects its beacon.
+    /// Every match of a value naming more than one beacon is listed, resolved
+    /// and in document order, and the refusal advises no value. Each listed id
+    /// selects its own beacon, whether the document spells it relative or in
+    /// full.
     #[test]
     fn select_beacon_lists_every_match_and_advises_no_value() {
         let (did, shared) = created_document_with(|services| {
             let p2wpkh = services.remove(1);
-            let full = p2wpkh["id"]
+            let two = p2wpkh["id"]
                 .as_str()
                 .expect("a string id")
-                .replace("#initialP2WPKH", "#dup");
-            services.push(singleton_service("#dup", &p2wpkh["serviceEndpoint"]));
-            services.push(singleton_service(&full, &p2wpkh["serviceEndpoint"]));
+                .replace("#initialP2WPKH", "#two");
+            services.push(singleton_service("#one", &p2wpkh["serviceEndpoint"]));
+            services.push(singleton_service(&two, &p2wpkh["serviceEndpoint"]));
         });
-        let dup = format!("{}#dup", did.encode());
-        let twice = format!(r#""{dup}", "{dup}""#);
+        let id = |fragment: &str| format!("{}{fragment}", did.encode());
+        let (one, two) = (id("#one"), id("#two"));
 
-        let omitted = select_beacon(&shared, None).expect_err("two P2WPKH beacons, one id");
+        let omitted = select_beacon(&shared, None).expect_err("two P2WPKH beacons");
         assert_eq!(
             omitted.to_string(),
-            format!("--beacon \"P2WPKH\" (the default) matches more than one beacon: {twice}")
+            format!(
+                r#"--beacon "P2WPKH" (the default) matches more than one beacon: "{one}", "{two}""#
+            )
         );
-        let by_id = select_beacon(&shared, Some(&dup)).expect_err("the id names two beacons");
-        assert!(
-            matches!(&by_id, CliRunError::AmbiguousBeacon { ids, .. } if ids == &twice),
-            "{by_id:?}"
-        );
+        for (fragment, full, declared) in [("#one", &one, "#one"), ("#two", &two, &two)] {
+            for value in [fragment, full] {
+                assert_eq!(selected_id(&shared, Some(value)), declared, "{value}");
+            }
+        }
 
-        let id = |fragment: &str| format!("{}{fragment}", did.encode());
         let p2wpkh = id("#initialP2WPKH");
         let (_, pairs) = created_document_with(|services| {
             let endpoint = services[1]["serviceEndpoint"].clone();
-            for id in ["#a", "#a", "#b", "#b"] {
+            for id in ["#a", "#b", "#c"] {
                 services.push(singleton_service(id, &endpoint));
             }
         });
@@ -3133,39 +3123,18 @@ mod tests {
             Err(CliRunError::AmbiguousBeacon { ids, .. }) => assert_eq!(
                 ids,
                 format!(
-                    r#""{p2wpkh}", "{a}", "{a}", "{b}", "{b}""#,
+                    r#""{p2wpkh}", "{a}", "{b}", "{c}""#,
                     a = id("#a"),
                     b = id("#b"),
+                    c = id("#c"),
                 )
             ),
-            other => {
-                panic!("five P2WPKH beacons, three ids: expected AmbiguousBeacon, got {other:?}")
-            }
+            other => panic!("four P2WPKH beacons: expected AmbiguousBeacon, got {other:?}"),
         }
-        for fragment in ["#a", "#b"] {
-            assert!(
-                matches!(
-                    select_beacon(&pairs, Some(fragment)),
-                    Err(CliRunError::AmbiguousBeacon { .. })
-                ),
-                "{fragment} is declared twice"
-            );
+        for fragment in ["#a", "#b", "#c"] {
+            assert_eq!(selected_id(&pairs, Some(fragment)), fragment);
         }
-
-        let (_, mixed) = created_document_with(|services| {
-            let endpoint = services[1]["serviceEndpoint"].clone();
-            services.push(singleton_service("#dup", &endpoint));
-            services.push(singleton_service("#dup", &endpoint));
-        });
-        match select_beacon(&mixed, None) {
-            Err(CliRunError::AmbiguousBeacon { ids, .. }) => {
-                assert_eq!(ids, format!(r#""{p2wpkh}", {twice}"#));
-            }
-            other => {
-                panic!("three P2WPKH beacons, two ids: expected AmbiguousBeacon, got {other:?}")
-            }
-        }
-        assert_eq!(selected_id(&mixed, Some(&p2wpkh)), p2wpkh);
+        assert_eq!(selected_id(&pairs, Some(&p2wpkh)), p2wpkh);
     }
 
     /// The `--beacon` value and the document's service ids reach the
@@ -3176,32 +3145,25 @@ mod tests {
         let (did, doc) = created_document_with(|services| {
             let endpoint = services[1]["serviceEndpoint"].clone();
             services.push(singleton_service("#a\u{1b}[2J", &endpoint));
-            services.push(singleton_service("#a\u{1b}[2J", &endpoint));
+            services.push(singleton_service("#b\u{202e}", &endpoint));
         });
 
-        let nothing = select_beacon(&doc, Some("#x\ny")).expect_err("no such id");
-        assert_eq!(
-            nothing.to_string(),
-            r##"no beacon in the resolved document matches --beacon "#x\ny""##
-        );
+        for (value, escaped) in [("#x\ny", r"#x\ny"), ("#x\u{1b}[2J", r"#x\u{1b}[2J")] {
+            let nothing = select_beacon(&doc, Some(value)).expect_err("no such id");
+            assert_eq!(
+                nothing.to_string(),
+                format!(r#"no beacon in the resolved document matches --beacon "{escaped}""#)
+            );
+        }
 
-        let dup = select_beacon(&doc, Some("#a\u{1b}[2J")).expect_err("declared twice");
+        let ambiguous = select_beacon(&doc, None).expect_err("three P2WPKH beacons");
         assert_eq!(
-            dup.to_string(),
+            ambiguous.to_string(),
             format!(
-                r##"--beacon "#a\u{{1b}}[2J" matches more than one beacon: "{did}#a\u{{1b}}[2J", "{did}#a\u{{1b}}[2J""##,
+                r##"--beacon "P2WPKH" (the default) matches more than one beacon: "{did}#initialP2WPKH", "{did}#a\u{{1b}}[2J", "{did}#b\u{{202e}}""##,
                 did = did.encode()
             )
         );
-
-        let (_, mixed) = created_document_with(|services| {
-            let endpoint = services[1]["serviceEndpoint"].clone();
-            services.push(singleton_service("#b\u{202e}", &endpoint));
-        });
-        let ambiguous = select_beacon(&mixed, None).expect_err("two P2WPKH beacons");
-        let message = ambiguous.to_string();
-        assert!(message.contains(r#"#b\u{202e}""#), "{message}");
-        assert!(!message.contains('\u{202e}'), "{message}");
     }
 
     #[test]
@@ -3628,8 +3590,7 @@ mod tests {
         let _ = std::fs::remove_file(&sc_path);
         std::fs::write(
             &patch_path,
-            serde_json::json!([{"op": "add", "path": "/assertionMethod/-", "value": vm_id}])
-                .to_string(),
+            serde_json::json!([{"op": "remove", "path": "/capabilityDelegation"}]).to_string(),
         )
         .expect("write patch file");
 
@@ -4407,8 +4368,7 @@ mod tests {
         ));
         std::fs::write(
             &patch_path,
-            serde_json::json!([{"op": "add", "path": "/assertionMethod/-", "value": vm_id}])
-                .to_string(),
+            serde_json::json!([{"op": "remove", "path": "/capabilityDelegation"}]).to_string(),
         )
         .expect("write patch file");
 
@@ -4483,8 +4443,7 @@ mod tests {
         let v3_path = dir.join(format!("did-btcr2-cli-rt-v3-{pid}.json"));
         std::fs::write(
             &patch_path,
-            serde_json::json!([{"op": "add", "path": "/assertionMethod/-", "value": vm_id}])
-                .to_string(),
+            serde_json::json!([{"op": "remove", "path": "/capabilityDelegation"}]).to_string(),
         )
         .expect("write patch file");
 
@@ -4592,8 +4551,7 @@ mod tests {
         let sc_path = dir.join(format!("did-btcr2-cli-declined-sidecar-{pid}.json"));
         std::fs::write(
             &patch_path,
-            serde_json::json!([{"op": "add", "path": "/assertionMethod/-", "value": vm_id}])
-                .to_string(),
+            serde_json::json!([{"op": "remove", "path": "/capabilityDelegation"}]).to_string(),
         )
         .expect("write patch file");
         // Ensure a stale file from a prior run does not mask the assertion.
@@ -4647,8 +4605,7 @@ mod tests {
         let p = dir.join(format!("did-btcr2-cli-samepath-sidecar-{pid}.json"));
         std::fs::write(
             &patch_path,
-            serde_json::json!([{"op": "add", "path": "/assertionMethod/-", "value": vm_id}])
-                .to_string(),
+            serde_json::json!([{"op": "remove", "path": "/capabilityDelegation"}]).to_string(),
         )
         .expect("write patch file");
 
@@ -4959,8 +4916,7 @@ mod tests {
         ));
         std::fs::write(
             &patch_path,
-            serde_json::json!([{"op": "add", "path": "/assertionMethod/-", "value": vm_id}])
-                .to_string(),
+            serde_json::json!([{"op": "remove", "path": "/capabilityDelegation"}]).to_string(),
         )
         .expect("write patch file");
 
@@ -6332,7 +6288,7 @@ mod tests {
             let (did, vm_id) = genesis_did(&client);
             let patch = temp_file(
                 "patch",
-                serde_json::json!([{"op": "add", "path": "/assertionMethod/-", "value": vm_id}])
+                serde_json::json!([{"op": "remove", "path": "/capabilityDelegation"}])
                     .to_string()
                     .as_bytes(),
             );
@@ -6535,7 +6491,7 @@ mod tests {
                     let patch = temp_file(
                         "patch",
                         serde_json::json!([
-                            {"op": "add", "path": "/assertionMethod/-", "value": vm_id}
+                            {"op": "remove", "path": "/capabilityDelegation"}
                         ])
                         .to_string()
                         .as_bytes(),
@@ -6636,9 +6592,8 @@ mod tests {
                 // A repeated `op`: the typed parse refuses it too, as a JSON
                 // error; the check reports it as a repeat, naming the pointer.
                 (
-                    format!(
-                        r#"[{{"op": "add", "op": "add", "path": "/assertionMethod/-", "value": "{vm_id}"}}]"#
-                    ),
+                    r#"[{"op": "remove", "op": "remove", "path": "/capabilityDelegation"}]"#
+                        .to_string(),
                     "/0/op",
                 ),
             ] {
@@ -6712,7 +6667,7 @@ mod tests {
                 (serde_json::json!([["add", "/x", 1]]), 0),
                 (
                     serde_json::json!([
-                        {"op": "add", "path": "/assertionMethod/-", "value": vm_id},
+                        {"op": "remove", "path": "/capabilityDelegation"},
                         ["remove", "/x"]
                     ]),
                     1,
@@ -7192,7 +7147,7 @@ mod tests {
 
     // ── an earlier announcement that is not processed yet ───────────────────
 
-    /// A DID whose first update (U1, a `/assertionMethod/-` patch) was
+    /// A DID whose first update (U1, which removes `capabilityDelegation`) was
     /// broadcast with the chain tip at 100 and mined at height 100, so it has
     /// one confirmation. `sidecar` is the file `execute_write` emitted for U1,
     /// and `u1_hash` is the lowercase hex of U1's JSON Document Hash, read
@@ -7214,7 +7169,7 @@ mod tests {
         let (did, vm_id) = genesis_did(&client);
         let patch = temp_file(
             "u1-patch",
-            serde_json::json!([{"op": "add", "path": "/assertionMethod/-", "value": vm_id}])
+            serde_json::json!([{"op": "remove", "path": "/capabilityDelegation"}])
                 .to_string()
                 .as_bytes(),
         );
@@ -7275,11 +7230,12 @@ mod tests {
         }
     }
 
-    /// A second update's patch file (`/authentication/-`), distinct from U1's.
-    fn second_patch(a: &AnnouncedOnce) -> PathBuf {
+    /// A second update's patch file, which removes `authentication`: the member
+    /// U1 removes is gone by then.
+    fn second_patch() -> PathBuf {
         temp_file(
             "u2-patch",
-            serde_json::json!([{"op": "add", "path": "/authentication/-", "value": a.vm_id}])
+            serde_json::json!([{"op": "remove", "path": "/authentication"}])
                 .to_string()
                 .as_bytes(),
         )
@@ -7336,7 +7292,7 @@ mod tests {
     fn update_refuses_while_an_earlier_announcement_is_unprocessed() {
         let a = announce_once();
         a.state.tip.set(102);
-        let patch = second_patch(&a);
+        let patch = second_patch();
         let out = unique_temp_path("u2-sidecar-out");
         let result = execute_write(
             &a.client,
@@ -7397,7 +7353,7 @@ mod tests {
             }
             std::fs::write(&a.sidecar, text).expect("the sidecar is rewritten");
 
-            let patch = second_patch(&a);
+            let patch = second_patch();
             let out = unique_temp_path("u2-malformed-sidecar-out");
             let result = execute_write(
                 &a.client,
@@ -7439,7 +7395,7 @@ mod tests {
             .insert(0, malformed);
         std::fs::write(&a.sidecar, input.to_string()).expect("the sidecar is rewritten");
 
-        let patch = second_patch(&a);
+        let patch = second_patch();
         let out = unique_temp_path("malformed-sidecar-out");
         let result = execute_write(
             &a.client,
@@ -7468,7 +7424,7 @@ mod tests {
     fn dry_run_refuses_while_an_earlier_announcement_is_unprocessed() {
         let a = announce_once();
         a.state.tip.set(102);
-        let patch = second_patch(&a);
+        let patch = second_patch();
         let result = execute_write(
             &a.client,
             second_write(&a, Some(patch.clone()), true, MinConf::new(4), None),
@@ -7512,7 +7468,7 @@ mod tests {
         let a = announce_once();
         a.state.tip.set(110);
         a.state.mine_height.set(110);
-        let patch = second_patch(&a);
+        let patch = second_patch();
         let out = unique_temp_path("u2-sidecar-out");
         let result = execute_write(
             &a.client,

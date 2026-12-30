@@ -142,7 +142,7 @@ fn x1_genesis_and_one_update() -> (
     let vm_id = format!("{}#key-0", did.encode());
     let update = Document::from(initial)
         .construct_signed_update(
-            chain_benign_patch(&vm_id),
+            chain_benign_patch(2),
             NonZeroU64::new(2).expect("2 is non-zero"),
             &vm_id,
             chain_secret_key(),
@@ -445,7 +445,7 @@ fn a_document_with_no_capability_invocation_resolves_and_refuses_an_announced_up
 
     // An announced update, signed by hand because construction refuses
     // it, against the initial document so that sourceHash matches.
-    let patch = chain_benign_patch(&vm_id);
+    let patch = chain_benign_patch(2);
     let mut target = initial.as_ref().clone();
     json_patch::patch(&mut target, &patch).expect("the benign patch applies");
     let target_hash = crate::jcs::hash(&target).expect("the patched document hashes");

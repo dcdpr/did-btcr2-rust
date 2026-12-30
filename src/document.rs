@@ -5,7 +5,7 @@
 use crate::beacon::Beacon;
 use crate::canonical_hash::CanonicalHash;
 use crate::error::Btcr2Error;
-use crate::identifier::{Did, DidComponents};
+use crate::identifier::{Did, DidComponents, Sha256Hash};
 use crate::verification::{VerificationMethod, VerificationRelationship};
 use crate::{json_tools, limits, resolver::Resolver};
 use onlyerror::Error;
@@ -210,6 +210,21 @@ impl Document {
     /// Create a document from a JSON Value. A document that does not parse
     /// is `INVALID_DID_DOCUMENT`, with the reason as the error's source; that
     /// includes an `id` or another DID-valued member that is not a valid DID.
+    ///
+    /// A document that repeats an entry is refused too. DID Core 1.1 defines
+    /// `verificationMethod`, the verification relationships (`keyAgreement`
+    /// included), `service`, `alsoKnownAs` and a `controller` array as sets, and
+    /// Controlled Identifiers 1.0 §2.1.4 forbids two services with one `id`:
+    ///
+    /// - verification method references and service ids are compared after they
+    ///   are resolved against the document's `id`, so `#key` beside `<did>#key`
+    ///   is a repeat;
+    /// - verification method and service objects are compared as JSON;
+    /// - `alsoKnownAs` and `controller` strings are compared as written.
+    ///
+    /// Two different verification methods with one `id`, an embedded method
+    /// beside a reference to its `id`, and a non-beacon service without an `id`
+    /// that no other service equals are accepted.
     pub fn from_json_value(json_data: Value) -> Result<Self, Btcr2Error> {
         let fields = DocumentFields::try_from((&json_data, None))?;
 
@@ -243,11 +258,10 @@ impl Document {
     /// and `<did>#initialP2WPKH` name the same service; an `id` with a scheme
     /// of its own, such as `urn:uuid:…`, is taken as written. The comparison
     /// is otherwise exact: a bare `initialP2WPKH` is the relative path
-    /// `<did>/initialP2WPKH`, and fragments are case-sensitive. A document may
-    /// declare one id twice; every match is yielded, so a caller can refuse the
-    /// ambiguity instead of taking the first. A caller holding a
-    /// [`ServiceId`](crate::beacon::ServiceId) compares it with `==` instead. No
-    /// I/O is performed.
+    /// `<did>/initialP2WPKH`, and fragments are case-sensitive. A document that
+    /// declares one id twice does not parse, so at most one beacon is yielded.
+    /// A caller holding a [`ServiceId`](crate::beacon::ServiceId) compares it
+    /// with `==` instead. No I/O is performed.
     pub fn beacons_with_id<'d>(&'d self, id: &str) -> impl Iterator<Item = &'d Beacon> + use<'d> {
         let wanted = absolutize_did_url(id, &self.fields.id);
         self.fields
@@ -275,11 +289,27 @@ impl AsRef<Value> for Document {
 impl CanonicalHash for Document {}
 
 /// Representation of initial DID document, according to did::btcr2 specification.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Two documents are equal when their content is. A document that updates were
+/// applied to also keeps its hash; the hash follows from the content, so
+/// whether it is known is not part of the document's value.
+#[derive(Clone, Debug)]
 pub struct InitialDocument {
     pub(crate) fields: DocumentFields<Did>,
     json_data: Value,
+    /// The hash of `json_data`, when `apply_update` has computed it; read it
+    /// through `known_or_computed_hash`. Code that changes `json_data` must set
+    /// this to the new hash, or to `None`.
+    known_hash: Option<Sha256Hash>,
 }
+
+impl PartialEq for InitialDocument {
+    fn eq(&self, other: &Self) -> bool {
+        self.fields == other.fields && self.json_data == other.json_data
+    }
+}
+
+impl Eq for InitialDocument {}
 
 impl AsRef<Value> for InitialDocument {
     fn as_ref(&self) -> &Value {

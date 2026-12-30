@@ -13,7 +13,7 @@ fn a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing() {
     let vm_id = format!("{}#initialKey", did.encode());
     let conflicting = Document::from(initial)
         .construct_signed_update(
-            chain_benign_patch(&vm_id),
+            chain_benign_patch(2),
             NonZeroU64::new(2).expect("2 is non-zero"),
             &vm_id,
             chain_secret_key(),

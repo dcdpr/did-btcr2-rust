@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::fmt;
 
@@ -104,9 +104,15 @@ pub struct ProofInner {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nonce: Option<String>,
 
-    /// Optional JSON-LD context
-    #[serde(rename = "@context")]
-    pub context: Vec<String>,
+    /// The `@context` of the document the proof secures, absent when that
+    /// document has none
+    #[serde(
+        rename = "@context",
+        default,
+        deserialize_with = "present_context",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub context: Option<Vec<String>>,
 
     /// ZCAP: Capability being invoked (for capabilityInvocation proof purpose)
     pub capability: String,
@@ -123,6 +129,15 @@ pub struct ProofInner {
     /// ZCAP: Target of the capability invocation
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invocation_target: Option<String>,
+}
+
+/// Reads a proof's `@context` member. serde calls this only when the member is
+/// present and takes the default, `None`, when it is not. So a present `null` is
+/// refused for not being an array; a plain `Option` would read it as absent.
+fn present_context<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    Vec::deserialize(deserializer).map(Some)
 }
 
 impl Proof {
@@ -142,6 +157,67 @@ impl fmt::Display for CryptoSuiteName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Jcs => f.write_str("bip340-jcs-2025"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A proof's JSON with the given `@context` member, or none.
+    fn proof_json(context: Option<Value>) -> Value {
+        let mut json = serde_json::json!({
+            "type": "DataIntegrityProof",
+            "cryptosuite": "bip340-jcs-2025",
+            "verificationMethod": "did:example:test#key",
+            "proofPurpose": "capabilityInvocation",
+            "capability": "urn:zcap:root:did%3Aexample%3Atest",
+            "capabilityAction": "Write",
+            "proofValue": "z1",
+        });
+        if let Some(context) = context {
+            json["@context"] = context;
+        }
+        json
+    }
+
+    /// An absent `@context` and an empty one are read as different values, and
+    /// each is written back as it was.
+    #[test]
+    fn a_proof_context_is_read_and_written_as_absent_or_present() {
+        for (context, read) in [
+            (None, None),
+            (Some(serde_json::json!([])), Some(vec![])),
+            (
+                Some(serde_json::json!(["A", "B"])),
+                Some(vec!["A".to_string(), "B".to_string()]),
+            ),
+        ] {
+            let json = proof_json(context);
+            let proof: Proof = serde_json::from_value(json.clone()).expect("the proof parses");
+            assert_eq!(proof.inner.context, read);
+            assert_eq!(
+                serde_json::to_value(&proof).expect("a proof serializes"),
+                json
+            );
+        }
+    }
+
+    /// A present `@context` must be an array of strings; `null` is not
+    /// absence.
+    #[test]
+    fn a_proof_context_that_is_not_an_array_of_strings_does_not_parse() {
+        for (context, reason) in [
+            (Value::Null, "invalid type: null, expected a sequence"),
+            (serde_json::json!("A"), "expected a sequence"),
+            (serde_json::json!({}), "expected a sequence"),
+            (serde_json::json!(["A", 1]), "expected a string"),
+            (serde_json::json!(["A", null]), "expected a string"),
+        ] {
+            let err = serde_json::from_value::<Proof>(proof_json(Some(context.clone())))
+                .expect_err("the @context is not an array of strings");
+            assert!(err.to_string().contains(reason), "{context}: {err}");
         }
     }
 }

@@ -62,6 +62,38 @@ fn service_missing_type_still_errors() {
     assert!(Document::from_json_value(did_document).is_err());
 }
 
+/// A service, a verification method or a whole document that is not a JSON
+/// object is INVALID_DID_DOCUMENT, and the reason says so: a number has no key
+/// that could be missing.
+#[test]
+fn a_member_of_a_value_that_is_not_an_object_is_refused_as_such() {
+    let (_did, _vm_id, _initial, document) = source_documents();
+    let with = |member: &str, value: Value| {
+        let mut json = document.as_ref().clone();
+        json[member] = value;
+        json
+    };
+    for (json, key) in [
+        (with("service", json!([1])), "type"),
+        (with("service", json!([null])), "type"),
+        (with("verificationMethod", json!(["x"])), "id"),
+        (json!([]), "id"),
+    ] {
+        let err = Document::from_json_value(json).expect_err(key);
+        assert!(
+            matches!(document_cause(&err), json_tools::JsonError::NotAnObject(k) if k == key),
+            "{key}: {err:?}"
+        );
+        assert_eq!(
+            err.rendered_detail(),
+            format!(
+                "a member of the DID document is missing or malformed: \
+                 the value that should hold `{key}` is not a JSON object"
+            )
+        );
+    }
+}
+
 /// The regtest k1 qgpakaw4 resolved document (three SingletonBeacon
 /// services) with one more service whose `type` is `ty`.
 fn document_with_service_type(ty: Value) -> Value {
@@ -801,8 +833,8 @@ fn intermediate_doc_allows_empty() {
 // Because the genesis document is authored with the spec-form `did:btcr2:_`
 // placeholder, `into_initial` substitutes it for the real DID, producing the
 // bound genesis (version-1) document. The re-derived DID must equal the
-// create output, and reversing the binding (`from_initial`) and re-hashing the
-// intermediate must reproduce the External `genesisBytes` — the round-trip the
+// create output, and replacing the DID in the initial document by the
+// placeholder and hashing the result must reproduce the External `genesisBytes` — the round-trip the
 // External `did:btcr2` identity is built on. (The old flat
 // regtest/x1qgcs.../{intermediateDidDoc.json,did.txt,initialDidDoc.json} were
 // deleted upstream; this read is homed on the surviving q26jeds9 path.)
@@ -825,9 +857,10 @@ fn test_from_external_intermediate() {
     // substituted), not the genesis placeholder.
     assert_eq!(initial_doc.fields.id, did);
 
-    // Reversing the binding and re-hashing the intermediate must reproduce the
+    // Reversing the binding and hashing the result must reproduce the
     // External genesisBytes encoded in the DID — the identity round-trip.
-    let rebuilt = IntermediateDocument::from_initial(&initial_doc)
+    let text = serde_json::to_string(initial_doc.as_ref()).unwrap();
+    let rebuilt = replace_text(&text, did.encode(), DID_PLACEHOLDER)
         .expect("the initial document reverses to its genesis document");
-    assert_eq!(rebuilt.hash().unwrap(), did.hash_unchecked());
+    assert_eq!(crate::jcs::hash(&rebuilt).unwrap(), did.hash_unchecked());
 }

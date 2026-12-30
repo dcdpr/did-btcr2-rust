@@ -1218,11 +1218,21 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "verification method references in this document may be relative did urls. did co",
+        // A relative reference finds its method, and an entry written once
+        // relative and once in full is one entry, repeated.
         status: Status::Covered {
             tests: &[
                 "document::tests::verification_methods::apply_update_resolves_relative_did_url",
+                "document::tests::repeated_items::an_update_whose_entries_are_equal_only_after_resolution_is_invalid_did_update",
             ],
-            rejection: Rejection::NotARejection,
+            rejection: Rejection::Rejects {
+                errors: &[(
+                    "ErrorCode::InvalidDidUpdate",
+                    &[
+                        "document::tests::repeated_items::an_update_whose_entries_are_equal_only_after_resolution_is_invalid_did_update",
+                    ],
+                )],
+            },
         },
     },
     ConformanceRow {
@@ -1268,16 +1278,26 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "result of applying the patch must be a conformant did document according to the",
         // A patch whose result is not a conformant document, signed by hand so
         // resolution sees it: it adds an embedded verification method without a
-        // string `type` or `controller`.
+        // string `type` or `controller`, it repeats an entry of
+        // `verificationMethod`, a verification relationship, `service`,
+        // `alsoKnownAs` or `controller` (DID Core 1.1 defines each as a set), or
+        // it repeats a service id (forbidden by Controlled Identifiers 1.0,
+        // section 2.1.4).
         status: Status::Covered {
             tests: &[
                 "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
+                "document::tests::repeated_items::an_update_that_repeats_an_entry_is_invalid_did_update",
+                "document::tests::repeated_items::an_update_that_repeats_a_service_id_is_invalid_did_update",
+                "document::tests::repeated_items::an_update_that_repeats_a_service_or_a_string_of_a_set_is_invalid_did_update",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
                     &[
                         "document::tests::verification_methods::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
+                        "document::tests::repeated_items::an_update_that_repeats_an_entry_is_invalid_did_update",
+                        "document::tests::repeated_items::an_update_that_repeats_a_service_id_is_invalid_did_update",
+                        "document::tests::repeated_items::an_update_that_repeats_a_service_or_a_string_of_a_set_is_invalid_did_update",
                     ],
                 )],
             },
@@ -1314,11 +1334,17 @@ const CURATED: &[ConformanceRow] = &[
         keyword: "MUST",
         prefix: "- `sourcehash`: sha-256 hash of the did document that the patch must be applied",
         status: Status::Covered {
-            tests: &["resolver::tests::versions::source_hash_mismatch_raises_invalid_did_update"],
+            tests: &[
+                "resolver::tests::versions::source_hash_mismatch_raises_invalid_did_update",
+                "document::tests::signed_updates::apply_update_refuses_an_update_made_for_another_document",
+            ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
-                    &["resolver::tests::versions::source_hash_mismatch_raises_invalid_did_update"],
+                    &[
+                        "resolver::tests::versions::source_hash_mismatch_raises_invalid_did_update",
+                        "document::tests::signed_updates::apply_update_refuses_an_update_made_for_another_document",
+                    ],
                 )],
             },
         },
@@ -1387,12 +1413,14 @@ const CURATED: &[ConformanceRow] = &[
             tests: &[
                 "document::tests::update_format::data_integrity_config_shape",
                 "document::tests::update_proofs::apply_update_rejects_non_write_capability_action",
+                "update::tests::an_update_whose_proof_lacks_capability_action_is_invalid_did_update",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
                     &[
                         "document::tests::update_proofs::apply_update_rejects_non_write_capability_action",
+                        "update::tests::an_update_whose_proof_lacks_capability_action_is_invalid_did_update",
                     ],
                 )],
             },
@@ -2089,8 +2117,7 @@ const CURATED: &[ConformanceRow] = &[
         // none, so they answer not available and the resolution is
         // MISSING_GENESIS_DOCUMENT.
         // A genesis document whose `id` is not the DID once the placeholder is
-        // replaced is INVALID_DID_DOCUMENT, on create, on resolve and through
-        // the sidecar's initial-document shortcut.
+        // replaced is INVALID_DID_DOCUMENT, on create and on resolve.
         status: Status::Covered {
             tests: &[
                 "document::tests::parsing::test_from_external_intermediate",
@@ -2100,7 +2127,6 @@ const CURATED: &[ConformanceRow] = &[
                 "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
                 "document::tests::genesis::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
                 "document::tests::genesis::an_escaped_placeholder_key_that_collides_with_the_did_is_refused",
-                "document::tests::genesis::sidecar_initial_validation_refuses_an_initial_document_whose_id_is_another_did",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
@@ -2109,7 +2135,6 @@ const CURATED: &[ConformanceRow] = &[
                         "document::tests::genesis::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
                         "document::tests::genesis::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
                         "document::tests::genesis::an_escaped_placeholder_key_that_collides_with_the_did_is_refused",
-                        "document::tests::genesis::sidecar_initial_validation_refuses_an_initial_document_whose_id_is_another_did",
                     ],
                 )],
             },
@@ -2251,6 +2276,7 @@ const CURATED: &[ConformanceRow] = &[
                 "document::tests::verification_methods::apply_update_accepts_embedded_capability_invocation",
                 "document::tests::signed_updates::apply_update_rejects_vm_not_in_capability_invocation",
                 "document::tests::verification_methods::apply_update_rejects_embedded_object_with_foreign_id",
+                "document::tests::ambiguous_methods::an_embedded_method_is_invoked_by_its_own_key",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
@@ -2792,6 +2818,18 @@ fn render_matrix() -> String {
          fetched by its hash is `INVALID_DID_UPDATE` for the same faults.\n\n",
     );
 
+    out.push_str(
+        "The specification does not say which method a proof invokes when several methods share its\n\
+         `verificationMethod` id (resolve.md:262-264 speaks of one entry and one method). What the crate\n\
+         does then is its own reading, which no requirement states, so no row cites it. The matches are the\n\
+         `capabilityInvocation` entries with the id: an embedded method for itself, a reference for every\n\
+         `verificationMethod` entry with the id. When they agree in `type`, `controller` and\n\
+         `publicKeyMultibase`, the crate uses them as one method. When they differ, or when a reference finds\n\
+         no method beside an embedded one, it refuses the proof as `INVALID_DID_UPDATE`. As a policy of its\n\
+         own, it also does not construct an update or create an x1 DID that introduces such an id, or two\n\
+         different methods with one id; it still resolves a document that has them.\n\n",
+    );
+
     // Matrix table
     out.push_str("## Requirement Matrix\n\n");
     out.push_str("| ID | Keyword | Status | Test / Reason | Rejection |\n");
@@ -2897,17 +2935,21 @@ fn render_matrix() -> String {
         "| Document size, in UTF-8 bytes of the RFC 8785 (JCS) serialization the document hash is \
          computed over | `{bytes}` | The genesis document, when resolving and when creating an x1 DID: an x1 \
          genesis before placeholder substitution and again after it (creation refuses it, so no \
-         DID is minted that resolution rejects). After each JSON Patch operation, when resolving \
-         and when constructing an update. | `INVALID_DID_DOCUMENT` (genesis, at resolution and at \
-         creation), `INVALID_DID_UPDATE` (update, before `targetHash` is compared) |\n\
+         DID is minted that resolution rejects). A sidecar genesis is checked before its numbers \
+         and its hash. After each JSON Patch operation, when resolving \
+         and when constructing an update. | `INVALID_OPTIONS` (a sidecar genesis, whether or not \
+         its hash would match), `INVALID_DID_DOCUMENT` (genesis: fetched, at creation, or pushed \
+         past the bound by placeholder substitution), `INVALID_DID_UPDATE` (update, before \
+         `targetHash` is compared) |\n\
          | Nesting depth, in containers with the root at 1 | `{depth}` | As above, on the parsed \
          document. First on the text, before it is parsed, so the code does not change past the \
          JSON parser's own nesting limit: a genesis document or CAS Announcement fetched by its \
          hash, at the bound itself; an update fetched by its hash, `{update_extra}` more levels \
          for its envelope; sidecar text, `{sidecar_extra}` more | `INVALID_DID_DOCUMENT` \
-         (genesis: fetched, or a sidecar one whose hash matches), `INVALID_DID_UPDATE` (a fetched \
+         (genesis: fetched, or at creation), `INVALID_DID_UPDATE` (a fetched \
          update or CAS Announcement), `INVALID_OPTIONS` (sidecar text, wherever it nests too \
-         deep, an `updates` entry included, before any hash is computed), at any depth |\n\
+         deep, an `updates` entry included, before any hash is computed; a sidecar genesis \
+         document, before it is hashed), at any depth past the bound |\n\
          | JSON Patch operations per update | `{ops}` | Update parser and update construction | \
          `INVALID_DID_UPDATE` |\n\
          | Beacons per DID document | `{beacons}` | Before each Find Beacon Signals round, \
@@ -2978,10 +3020,10 @@ fn render_matrix() -> String {
          update (`INVALID_DID_UPDATE` from the update parser; a sidecar `updates` entry gets it when\n\
          a signal announces it, and has no effect otherwise), in a DID document\n\
          (`INVALID_DID_DOCUMENT`; a sidecar genesis document is checked before its hash is\n\
-         compared, and refused as `INVALID_OPTIONS`, as a hash mismatch is, since its hash cannot\n\
-         vouch for it), and when constructing an update (refused before signing). Without the\n\
-         check `9007199254740993` and `9007199254740992` share a canonical form, a hash and a\n\
-         signature, yet resolve to different documents.\n\n",
+         compared, after the size and depth bounds, and refused as `INVALID_OPTIONS`, as a hash\n\
+         mismatch is, since its hash cannot vouch for it), and when constructing an update (refused\n\
+         before signing). Without the check `9007199254740993` and `9007199254740992` share a\n\
+         canonical form, a hash and a signature, yet resolve to different documents.\n\n",
     );
     out.push_str(
         "A decimal or exponent literal is accepted and canonicalized as the double it rounds to, as\n\

@@ -60,11 +60,11 @@ fn test_public_key() -> PublicKey {
     test_secret_key().public_key(&secp)
 }
 
-/// A benign update patch (appends the vm id to `assertionMethod`; keeps the
+/// A benign update patch (removes `capabilityDelegation`; keeps the
 /// document conformant).
-fn benign_patch(vm_id: &str) -> Patch {
+fn benign_patch() -> Patch {
     serde_json::from_value(serde_json::json!([
-        {"op": "add", "path": "/assertionMethod/-", "value": vm_id}
+        {"op": "remove", "path": "/capabilityDelegation"}
     ]))
     .expect("benign patch is valid RFC-6902")
 }
@@ -357,12 +357,12 @@ fn e2e_four_operations_roundtrip() {
     //    from it), then drive the broadcast through the facade.
     let update = first
         .document
-        .construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
+        .construct_signed_update(benign_patch(), v2, &vm_id, test_update_sk())
         .expect("the update constructs against the genesis document");
     let update_txid = client
         .update(
             &first.document,
-            benign_patch(&vm_id),
+            benign_patch(),
             &vm_id,
             test_update_sk(),
             sk,
